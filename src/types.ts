@@ -66,6 +66,10 @@ export interface Member {
   cadetIdImage?: string; // Reference image of Cadet ID Card
   hideContactInfo?: boolean;
   isArmyStaff?: boolean;
+  attachmentUrl?: string; // Optional document or attachment URL
+  attachmentName?: string; // Original attachment filename
+  attachmentSize?: number; // Attachment size in bytes
+  attachmentType?: string; // MIME type
 }
 
 export interface Promotion {
@@ -160,11 +164,14 @@ export interface PlatoonEvent {
   date: string;
   time: string;
   venue: string;
-  registrationDeadline: string;
-  maxParticipants: number;
-  imageUrl: string;
-  registrationFee: number;
-  eligibilityRequirements: string;
+  registrationDeadline?: string;
+  maxParticipants?: number;
+  isUnlimited?: boolean;
+  isPastEvent?: boolean;
+  requiresRegistration?: boolean;
+  imageUrl?: string;
+  registrationFee?: number;
+  eligibilityRequirements?: string;
 }
 
 export enum RegistrationStatus {
@@ -254,6 +261,10 @@ export interface PlatoonApplication {
   photoUrl?: string;
   bloodGroup?: string;
   cadetId?: string;
+  attachmentUrl?: string;
+  attachmentName?: string;
+  attachmentSize?: number;
+  attachmentType?: string;
 }
 
 export interface AuditLog {
@@ -334,4 +345,22 @@ export interface PlatoonDocument {
   version?: string;
   downloadCount?: number;
   isInternal?: boolean;
+}
+
+export interface CorrespondenceAttachment {
+  fileName: string;
+  fileSize: number;
+  fileType: string;
+  fileUrl: string;
+}
+
+export interface CorrespondenceMessage {
+  id: string;
+  senderName: string;
+  returnEmail: string;
+  subject: string;
+  message: string;
+  attachment?: CorrespondenceAttachment | null;
+  status: "Unread" | "Read" | "Responded";
+  submittedAt: string;
 }

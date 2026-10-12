@@ -646,7 +646,11 @@ export default function App() {
                   />
                   <Route
                     path="/events"
-                    element={<EventPortal events={events} user={currentUser} onRefresh={fetchData} />}
+                    element={<EventPortal events={events} notices={notices} user={currentUser} onRefresh={fetchData} initialTab="active" />}
+                  />
+                  <Route
+                    path="/notices"
+                    element={<EventPortal events={events} notices={notices} user={currentUser} onRefresh={fetchData} initialTab="notices" />}
                   />
                   <Route path="/recruitment" element={<Recruitment />} />
                   <Route path="/contact" element={<Contact currentUser={currentUser} />} />

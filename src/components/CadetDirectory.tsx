@@ -5,7 +5,7 @@
 
 import React from "react";
 import { motion } from "motion/react";
-import { Search, UserCheck, Briefcase, MapPin, Award, Compass, RefreshCw, Star, ShieldCheck, Building2 } from "lucide-react";
+import { Search, UserCheck, Briefcase, MapPin, Award, Compass, RefreshCw, Star, ShieldCheck, Building2, ArrowUpDown, ZoomIn, X, ExternalLink } from "lucide-react";
 import { Member, BNCCRank, MemberStatus } from "../types";
 import { subscribeToCollection } from "../firebaseService";
 import { useDebounce } from "../utils/useDebounce";
@@ -30,8 +30,30 @@ export default function CadetDirectory({
   const [filterBatch, setFilterBatch] = React.useState<string>("");
   const [filterRank, setFilterRank] = React.useState<string>("");
   const [filterGroup, setFilterGroup] = React.useState<string>("");
+  const [sortBy, setSortBy] = React.useState<string>("rank-id");
   const [currentPage, setCurrentPage] = React.useState<number>(1);
+  const [photoLightbox, setPhotoLightbox] = React.useState<{
+    url: string;
+    name: string;
+    rank?: string;
+    id?: string;
+    department?: string;
+    status?: string;
+  } | null>(null);
   const PAGE_SIZE = 18;
+
+  // Keyboard accessibility for photo lightbox
+  React.useEffect(() => {
+    const handleKeyDown = (e: KeyboardEvent) => {
+      if (e.key === "Escape") {
+        setPhotoLightbox(null);
+      }
+    };
+    if (photoLightbox) {
+      window.addEventListener("keydown", handleKeyDown);
+    }
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [photoLightbox]);
 
   const debouncedSearch = useDebounce(searchQuery, 200);
 
@@ -50,7 +72,7 @@ export default function CadetDirectory({
   // Reset page when tab or filters change
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [activeTab, filterBatch, filterRank, filterGroup, debouncedSearch]);
+  }, [activeTab, filterBatch, filterRank, filterGroup, sortBy, debouncedSearch]);
 
   // High-performance O(N) pre-indexed lookup map for camps and awards
   const statsByMemberId = React.useMemo(() => {
@@ -194,40 +216,84 @@ export default function CadetDirectory({
     return true;
   });
 
-  // Rank priority mapping (lower number = higher rank)
-  const getRankWeight = (rank: string): number => {
+  // Rank priority mapping (lower number = higher rank in BNCC military hierarchy)
+  const getRankWeight = (rank: string, status?: string): number => {
     const r = (rank || "").toLowerCase();
-    if (r.includes("platoon under officer") || r.includes("puo")) return 1;
+    const s = (status || "").toLowerCase();
+    if (r.includes("platoon under officer") || r.includes("puo") || s.includes("platoon_officer")) return 1;
     if (r.includes("cadet under officer") || r.includes("cuo")) return 2;
     if (r.includes("sergeant") || r.includes("sgt")) return 3;
-    if (r.includes("corporal") || r.includes("cpl")) return 5;
-    if (r.includes("lance corporal") || r.includes("l/cpl")) return 6;
-    if (r.includes("cadet")) return 7;
-    if (r.includes("recruit")) return 8;
-    return 9;
+    if (r.includes("lance corporal") || r.includes("l/cpl") || r.includes("lcpl")) return 5;
+    if (r.includes("corporal") || r.includes("cpl")) return 4;
+    if (r.includes("recruit")) return 7;
+    if (r.includes("cadet")) return 6;
+    return 8;
   };
 
-  // Sort cadets: 1. Batch (Newest batch first), 2. Rank within each batch
+  // Natural numeric comparison for cadet numbers (handles UGC-2018-001 vs UGC-2022-004 etc.)
+  const compareCadetNumbers = (idAStr?: string, idBStr?: string): number => {
+    const idA = (idAStr || "").trim();
+    const idB = (idBStr || "").trim();
+    if (!idA && !idB) return 0;
+    if (!idA) return 1;
+    if (!idB) return -1;
+    return idA.localeCompare(idB, undefined, { numeric: true, sensitivity: "base" });
+  };
+
+  // Sort cadets: 1. Rank (Highest first), 2. Cadet number
   const sortedFiltered = React.useMemo(() => {
     return [...filtered].sort((a, b) => {
-      // 1. Batch (Newest batch first e.g., 2026 > 2025 > 2024 ... > 2018)
-      const batchA = a.joiningYear || (a.session ? parseInt(a.session, 10) || 0 : 0);
-      const batchB = b.joiningYear || (b.session ? parseInt(b.session, 10) || 0 : 0);
-      if (batchB !== batchA) {
-        return batchB - batchA;
+      if (sortBy === "rank-id") {
+        // 1. Primary: Rank hierarchy (PUO -> CUO -> Sgt -> Cpl -> LCpl -> Cadet -> Recruit)
+        const rankA = getRankWeight(a.rank, a.status);
+        const rankB = getRankWeight(b.rank, b.status);
+        if (rankA !== rankB) {
+          return rankA - rankB;
+        }
+
+        // 2. Secondary: Cadet number (ascending)
+        const cadetNumA = (a as any).cadetId || a.id;
+        const cadetNumB = (b as any).cadetId || b.id;
+        const numCompare = compareCadetNumbers(cadetNumA, cadetNumB);
+        if (numCompare !== 0) {
+          return numCompare;
+        }
+
+        // 3. Fallback: Full name alphabetical
+        return a.fullName.localeCompare(b.fullName);
+      } else if (sortBy === "id-asc") {
+        const cadetNumA = (a as any).cadetId || a.id;
+        const cadetNumB = (b as any).cadetId || b.id;
+        const numCompare = compareCadetNumbers(cadetNumA, cadetNumB);
+        if (numCompare !== 0) return numCompare;
+        return a.fullName.localeCompare(b.fullName);
+      } else if (sortBy === "id-desc") {
+        const cadetNumA = (a as any).cadetId || a.id;
+        const cadetNumB = (b as any).cadetId || b.id;
+        const numCompare = compareCadetNumbers(cadetNumB, cadetNumA);
+        if (numCompare !== 0) return numCompare;
+        return a.fullName.localeCompare(b.fullName);
+      } else if (sortBy === "batch-desc") {
+        const batchA = a.joiningYear || (a.session ? parseInt(a.session, 10) || 0 : 0);
+        const batchB = b.joiningYear || (b.session ? parseInt(b.session, 10) || 0 : 0);
+        if (batchB !== batchA) return batchB - batchA;
+        const rankA = getRankWeight(a.rank, a.status);
+        const rankB = getRankWeight(b.rank, b.status);
+        if (rankA !== rankB) return rankA - rankB;
+        return compareCadetNumbers(a.id, b.id);
+      } else if (sortBy === "name-asc") {
+        return a.fullName.localeCompare(b.fullName);
       }
 
-      // 2. Rank hierarchy within each batch (Highest rank first)
-      const rankA = getRankWeight(a.rank);
-      const rankB = getRankWeight(b.rank);
-      if (rankA !== rankB) {
-        return rankA - rankB;
-      }
-
-      // 3. Fallback name alphabetical
+      // Default fallback: Rank, then cadet number
+      const rankA = getRankWeight(a.rank, a.status);
+      const rankB = getRankWeight(b.rank, b.status);
+      if (rankA !== rankB) return rankA - rankB;
+      const numCompare = compareCadetNumbers(a.id, b.id);
+      if (numCompare !== 0) return numCompare;
       return a.fullName.localeCompare(b.fullName);
     });
-  }, [filtered]);
+  }, [filtered, sortBy]);
 
   const totalPages = Math.ceil(sortedFiltered.length / PAGE_SIZE) || 1;
   const paginatedMembers = React.useMemo(() => {
@@ -239,6 +305,7 @@ export default function CadetDirectory({
     setFilterBatch("");
     setFilterRank("");
     setFilterGroup("");
+    setSortBy("rank-id");
     onSearchChange("");
   };
 
@@ -328,7 +395,7 @@ export default function CadetDirectory({
             </button>
           </div>
 
-          <div className={`grid grid-cols-1 ${activeTab === "alumni" ? "sm:grid-cols-2 lg:grid-cols-4" : "sm:grid-cols-3"} gap-4`}>
+          <div className={`grid grid-cols-1 ${activeTab === "alumni" ? "sm:grid-cols-2 lg:grid-cols-5" : "sm:grid-cols-2 lg:grid-cols-4"} gap-4`}>
             {/* Main search bar */}
             <div className="relative">
               <input
@@ -384,6 +451,33 @@ export default function CadetDirectory({
                 </option>
               ))}
             </select>
+
+            {/* Sort Order filter */}
+            <div className="relative">
+              <select
+                value={sortBy}
+                onChange={(e) => setSortBy(e.target.value)}
+                className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded py-2 pl-7 pr-3 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-army-500 dark:focus:border-amber-500 w-full font-mono"
+                title="Select sorting order for cadets"
+              >
+                <option className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100" value="rank-id">
+                  Sort: Rank, then Cadet No.
+                </option>
+                <option className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100" value="id-asc">
+                  Sort: Cadet No. (Ascending)
+                </option>
+                <option className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100" value="id-desc">
+                  Sort: Cadet No. (Descending)
+                </option>
+                <option className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100" value="batch-desc">
+                  Sort: Newest Batch First
+                </option>
+                <option className="bg-white dark:bg-slate-900 text-slate-900 dark:text-slate-100" value="name-asc">
+                  Sort: Cadet Name (A-Z)
+                </option>
+              </select>
+              <ArrowUpDown className="absolute left-2.5 top-3 h-3 w-3 text-amber-500 pointer-events-none" />
+            </div>
           </div>
         </div>
       )}
@@ -400,7 +494,27 @@ export default function CadetDirectory({
           </button>
         </div>
       ) : (
-        <div className="space-y-6">
+        <div className="space-y-4">
+          <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 px-1 text-xs text-slate-500 dark:text-slate-400 font-mono">
+            <span>
+              Showing {sortedFiltered.length} {activeTab === "officers" ? "officers" : activeTab === "alumni" ? "alumni" : "cadets"}
+            </span>
+            <span className="text-[10px] text-amber-600 dark:text-amber-400 font-bold bg-amber-500/10 border border-amber-500/25 px-2.5 py-1 rounded inline-flex items-center space-x-1.5 self-start sm:self-auto">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-500 animate-pulse"></span>
+              <span>
+                {sortBy === "rank-id"
+                  ? "Sorted: Rank (High to Low) → Cadet Number"
+                  : sortBy === "id-asc"
+                  ? "Sorted: Cadet Number (Ascending)"
+                  : sortBy === "id-desc"
+                  ? "Sorted: Cadet Number (Descending)"
+                  : sortBy === "batch-desc"
+                  ? "Sorted: Newest Batch First"
+                  : "Sorted: Name (A to Z)"}
+              </span>
+            </span>
+          </div>
+
           <div className="grid sm:grid-cols-2 lg:grid-cols-3 gap-6">
             {paginatedMembers.map((member) => (
               <motion.div
@@ -415,16 +529,33 @@ export default function CadetDirectory({
                 <div className="p-5 flex flex-col justify-between flex-grow">
                   <div>
                     <div className="flex items-start space-x-4 mb-4">
-                      <img
-                        src={member.photoUrl}
-                        alt={`Cadet ${member.rank} ${member.fullName} Official Uniform Portrait`}
-                        className="w-16 h-16 rounded-full border-2 border-army-600 object-cover shadow-sm flex-shrink-0 cursor-pointer hover:border-amber-500 hover:scale-105 transition-all"
-                        onClick={() => onSelectMember(member.id)}
-                        title="Click to view cadet profile"
-                        loading="lazy"
-                        decoding="async"
-                        referrerPolicy="no-referrer"
-                      />
+                      <div
+                        className="relative group cursor-pointer shrink-0"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          setPhotoLightbox({
+                            url: member.photoUrl,
+                            name: member.fullName,
+                            rank: member.rank,
+                            id: member.id,
+                            department: member.department,
+                            status: member.status,
+                          });
+                        }}
+                        title="Click to view enlarged uniform portrait"
+                      >
+                        <img
+                          src={member.photoUrl}
+                          alt={`Cadet ${member.rank} ${member.fullName} Official Uniform Portrait`}
+                          className="w-16 h-16 rounded-full border-2 border-army-600 object-cover shadow-sm group-hover:border-amber-500 group-hover:scale-105 transition-all"
+                          loading="lazy"
+                          decoding="async"
+                          referrerPolicy="no-referrer"
+                        />
+                        <div className="absolute inset-0 bg-black/45 rounded-full opacity-0 group-hover:opacity-100 flex items-center justify-center transition-opacity text-white">
+                          <ZoomIn className="h-4 w-4 text-amber-400" />
+                        </div>
+                      </div>
                       <div className="min-w-0 flex-1">
                         <div className="flex items-center space-x-1 flex-wrap gap-1">
                           <span className={`text-[9px] font-bold px-1.5 py-0.5 rounded font-mono uppercase ${
@@ -598,6 +729,80 @@ export default function CadetDirectory({
               </div>
             </div>
           )}
+        </div>
+      )}
+      {/* Enlarge Profile Photo Lightbox Modal */}
+      {photoLightbox && (
+        <div 
+          className="fixed inset-0 z-50 bg-black/90 backdrop-blur-md flex items-center justify-center p-4 sm:p-6"
+          onClick={() => setPhotoLightbox(null)}
+        >
+          <div 
+            className="relative max-w-lg w-full flex flex-col items-center bg-slate-900 border border-amber-500/40 rounded-xl overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            {/* Modal Header */}
+            <div className="w-full bg-slate-950 px-4 py-3 flex items-center justify-between border-b border-slate-800">
+              <div className="flex items-center space-x-2 truncate">
+                <span className="text-xs font-mono text-amber-400 font-bold uppercase tracking-wider truncate">
+                  {photoLightbox.rank} • {photoLightbox.name}
+                </span>
+                {photoLightbox.id && (
+                  <span className="text-[10px] font-mono text-slate-400 shrink-0">
+                    (ID: {photoLightbox.id})
+                  </span>
+                )}
+              </div>
+              <div className="flex items-center space-x-2 shrink-0">
+                <a
+                  href={photoLightbox.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-slate-400 hover:text-amber-400 p-1.5 rounded hover:bg-slate-800 transition-colors"
+                  title="Open Image in New Tab"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPhotoLightbox(null)}
+                  className="text-slate-400 hover:text-white p-1.5 rounded hover:bg-slate-800 transition-colors cursor-pointer"
+                  title="Close (Esc)"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+
+            {/* Modal Image Body */}
+            <div className="w-full flex-1 overflow-auto flex items-center justify-center p-4 bg-slate-950/60">
+              <img
+                src={photoLightbox.url}
+                alt={`Official Uniform Portrait - ${photoLightbox.name}`}
+                className="max-h-[65vh] w-auto max-w-full rounded-lg object-contain border border-slate-800 shadow-2xl"
+              />
+            </div>
+
+            {/* Modal Footer */}
+            <div className="w-full bg-slate-950 px-4 py-3 border-t border-slate-800 flex items-center justify-between gap-3 flex-wrap">
+              <span className="text-xs font-mono text-slate-400">
+                {photoLightbox.department || "Uttara Government College BNCC"}
+              </span>
+              {photoLightbox.id && (
+                <button
+                  type="button"
+                  onClick={() => {
+                    const id = photoLightbox.id!;
+                    setPhotoLightbox(null);
+                    onSelectMember(id);
+                  }}
+                  className="bg-amber-500 hover:bg-amber-600 text-slate-950 font-display font-bold text-xs px-3.5 py-1.5 rounded uppercase tracking-wider transition-colors cursor-pointer"
+                >
+                  View Full Profile
+                </button>
+              )}
+            </div>
+          </div>
         </div>
       )}
     </div>

@@ -73,16 +73,90 @@ export function hasEditorPrivileges(role?: UserRole | null): boolean {
   );
 }
 
+export const WORKSPACE_SCOPES: readonly string[] = Object.freeze([
+  "https://www.googleapis.com/auth/drive.file"
+]);
+
+// Cache the Google OAuth access token strictly in memory (never in localStorage/sessionStorage)
+let cachedGoogleAccessToken: string | null = null;
+let isSigningInWithGoogle = false;
+let authListenerInitialized = false;
+
+function ensureAuthListener() {
+  if (!authListenerInitialized && auth) {
+    authListenerInitialized = true;
+    onAuthStateChanged(auth, (user) => {
+      if (!user && !isSigningInWithGoogle) {
+        cachedGoogleAccessToken = null;
+      }
+    });
+  }
+}
+
+export function setGoogleAccessToken(token: string | null): void {
+  cachedGoogleAccessToken = token;
+}
+
+export function getGoogleAccessToken(): string | null {
+  return cachedGoogleAccessToken;
+}
+
+export async function ensureGoogleDriveAccessToken(): Promise<string | null> {
+  if (cachedGoogleAccessToken) {
+    return cachedGoogleAccessToken;
+  }
+  return null;
+}
+
 export const authService = {
   subscribeToAuth: (callback: (user: FirebaseUser | null) => void) => {
+    ensureAuthListener();
     return onAuthStateChanged(auth, callback);
   },
 
   signInWithGoogle: async (): Promise<FirebaseUser> => {
-    const provider = new GoogleAuthProvider();
-    provider.setCustomParameters({ prompt: "select_account" });
-    const result = await signInWithPopup(auth, provider);
-    return result.user;
+    try {
+      isSigningInWithGoogle = true;
+      const provider = new GoogleAuthProvider();
+      for (const scope of WORKSPACE_SCOPES) {
+        provider.addScope(scope);
+      }
+      provider.setCustomParameters({ prompt: "select_account" });
+      const result = await signInWithPopup(auth, provider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (credential?.accessToken) {
+        cachedGoogleAccessToken = credential.accessToken;
+      }
+      return result.user;
+    } finally {
+      isSigningInWithGoogle = false;
+    }
+  },
+
+  requestGoogleDriveAuthorization: async (): Promise<string | null> => {
+    try {
+      isSigningInWithGoogle = true;
+      const provider = new GoogleAuthProvider();
+      for (const scope of WORKSPACE_SCOPES) {
+        provider.addScope(scope);
+      }
+      const result = await signInWithPopup(auth, provider);
+      const credential = GoogleAuthProvider.credentialFromResult(result);
+      if (credential?.accessToken) {
+        cachedGoogleAccessToken = credential.accessToken;
+      }
+      return cachedGoogleAccessToken;
+    } finally {
+      isSigningInWithGoogle = false;
+    }
+  },
+
+  getAccessToken: (): string | null => {
+    return cachedGoogleAccessToken;
+  },
+
+  setAccessToken: (token: string | null): void => {
+    cachedGoogleAccessToken = token;
   },
 
   signInWithCredentials: async (email: string, pass: string): Promise<FirebaseUser> => {
@@ -92,6 +166,7 @@ export const authService = {
 
   signOutUser: async (): Promise<void> => {
     await signOut(auth);
+    cachedGoogleAccessToken = null;
   },
 
   resolveUserRole,

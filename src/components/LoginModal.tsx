@@ -95,11 +95,16 @@ export default function LoginModal({ onClose, onLoginSuccess }: LoginModalProps)
     setLoading(true);
     setError(null);
     const provider = new GoogleAuthProvider();
+    provider.addScope("https://www.googleapis.com/auth/drive.file");
     provider.setCustomParameters({ prompt: "select_account" });
 
     try {
       // 1. Authenticate through Google OAuth via Firebase
       const userCredential = await signInWithPopup(auth, provider);
+      const credential = GoogleAuthProvider.credentialFromResult(userCredential);
+      if (credential?.accessToken) {
+        authService.setAccessToken(credential.accessToken);
+      }
       const firebaseUser = userCredential.user;
 
       if (!firebaseUser) {
@@ -166,8 +171,14 @@ export default function LoginModal({ onClose, onLoginSuccess }: LoginModalProps)
               SECURE COMMAND LOGIN
             </h3>
           </div>
-          <button onClick={onClose} className="text-slate-300 hover:text-white font-mono text-xs cursor-pointer">
-            <X className="h-4.5 w-4.5" />
+          <button
+            type="button"
+            onClick={onClose}
+            className="text-white hover:text-amber-400 bg-slate-800 hover:bg-slate-700 px-2.5 py-1 rounded-md border border-slate-750 hover:border-slate-600 flex items-center space-x-1 font-mono text-xs cursor-pointer transition-colors shadow-sm opacity-100"
+            aria-label="Close login dialog"
+          >
+            <X className="h-4 w-4 text-white shrink-0" />
+            <span className="font-bold text-white uppercase text-[11px]">Close</span>
           </button>
         </div>
 

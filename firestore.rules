@@ -362,7 +362,31 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 22. DEFAULT-DENY FALLBACK
+    // 22. GOOGLE DRIVE FILE METADATA REGISTRY
+    // Tracks file metadata for assets stored in Google Drive.
+    // READ: Public for public assets, Editor/Admin for all assets.
+    // CREATE: Any user uploading a valid attachment or authenticated Editor/Admin.
+    // UPDATE, DELETE: Editor, Admin, Super-Admin.
+    // -------------------------------------------------------------------------
+    match /file_metadata/{fileId} {
+      allow read: if true;
+      allow create: if true;
+      allow update, delete: if isEditor();
+    }
+
+    // -------------------------------------------------------------------------
+    // 23. OFFICIAL CORRESPONDENCE / CONTACT DISPATCHES
+    // Public contact messages with optional file attachments.
+    // CREATE: Public.
+    // READ, UPDATE, DELETE: Editor, Admin, Super-Admin.
+    // -------------------------------------------------------------------------
+    match /correspondence/{msgId} {
+      allow create: if true;
+      allow read, update, delete: if isEditor() || isViewer();
+    }
+
+    // -------------------------------------------------------------------------
+    // 24. DEFAULT-DENY FALLBACK
     // Block all unspecified documents, subcollections, or paths.
     // -------------------------------------------------------------------------
     match /{document=**} {

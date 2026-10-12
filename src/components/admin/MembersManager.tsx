@@ -4,11 +4,13 @@ import {
   ArrowUpDown, Download, Upload, Trash, ShieldCheck, RefreshCw,
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, FileSpreadsheet,
   Info, Sparkles, Eye, EyeOff, Copy, AlertTriangle, X,
-  Award, History, UserCheck, Shield, Briefcase, Building2, Home
+  Award, History, UserCheck, Shield, Briefcase, Building2, Home,
+  Paperclip, File, ExternalLink, ZoomIn
 } from "lucide-react";
 import { Member, BNCCRank, MemberStatus } from "../../types";
 import { createDocument, updateDocument, deleteDocument, softDeleteRecord, generateId } from "../../firebaseService";
 import { auth } from "../../firebase";
+import { processAndUploadDocument } from "../../utils/imageUtils";
 
 const CADET_RANKS: BNCCRank[] = [
   BNCCRank.RECRUIT,
@@ -93,7 +95,12 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
     currentOrganization: "",
     currentCity: "",
     address: "",
+    attachmentUrl: "",
+    attachmentName: "",
   });
+
+  // Photo enlarge preview modal state
+  const [previewPhoto, setPreviewPhoto] = React.useState<{ url: string; name: string; rank?: string; id?: string } | null>(null);
 
   // PUO Specific Management State
   const [showAssignPUOModal, setShowAssignPUOModal] = React.useState(false);
@@ -142,6 +149,8 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
       currentOrganization: member.currentOrganization || "",
       currentCity: member.currentCity || "",
       address: member.address || "",
+      attachmentUrl: member.attachmentUrl || "",
+      attachmentName: member.attachmentName || "",
     });
     setShowAddForm(true);
     showToast(
@@ -176,6 +185,8 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
       currentOrganization: member.currentOrganization || "",
       currentCity: member.currentCity || "",
       address: member.address || "",
+      attachmentUrl: member.attachmentUrl || "",
+      attachmentName: member.attachmentName || "",
     });
     setShowAddForm(true);
     showToast("Replicated cadet parameters into registration form", "success");
@@ -205,6 +216,8 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
       currentOrganization: "",
       currentCity: "",
       address: "",
+      attachmentUrl: "",
+      attachmentName: "",
     });
   };
 
@@ -845,23 +858,26 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
         if (sortBy === "fullName") {
           compare = a.fullName.localeCompare(b.fullName);
         } else if (sortBy === "id") {
-          compare = a.id.localeCompare(b.id);
+          compare = a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: "base" });
         } else if (sortBy === "joiningYear") {
           compare = (a.joiningYear || 0) - (b.joiningYear || 0);
         } else if (sortBy === "rank") {
           const rankWeight = (r: BNCCRank) => {
             const weights: Record<string, number> = {
-              [BNCCRank.RECRUIT]: 1,
-              [BNCCRank.CADET]: 2,
-              [BNCCRank.LANCE_CORPORAL]: 3,
+              [BNCCRank.PLATOON_UNDER_OFFICER]: 1,
+              [BNCCRank.CADET_UNDER_OFFICER]: 2,
+              [BNCCRank.SERGEANT]: 3,
               [BNCCRank.CORPORAL]: 4,
-              [BNCCRank.SERGEANT]: 5,
-              [BNCCRank.CADET_UNDER_OFFICER]: 6,
-              [BNCCRank.PLATOON_UNDER_OFFICER]: 7
+              [BNCCRank.LANCE_CORPORAL]: 5,
+              [BNCCRank.CADET]: 6,
+              [BNCCRank.RECRUIT]: 7,
             };
-            return weights[r] || 0;
+            return weights[r] || 8;
           };
           compare = rankWeight(a.rank) - rankWeight(b.rank);
+          if (compare === 0) {
+            compare = a.id.localeCompare(b.id, undefined, { numeric: true, sensitivity: "base" });
+          }
         }
 
         return sortOrder === "asc" ? compare : -compare;
@@ -1730,8 +1746,10 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
                           <img
                             src={m.photoUrl}
                             alt={m.fullName}
-                            className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-800 shrink-0"
+                            className="w-8 h-8 rounded-full object-cover border border-slate-200 dark:border-slate-800 shrink-0 cursor-pointer hover:border-amber-500 hover:scale-110 transition-all shadow-sm"
                             referrerPolicy="no-referrer"
+                            onClick={() => setPreviewPhoto({ url: m.photoUrl, name: m.fullName, rank: m.rank, id: m.id })}
+                            title="Click to view full photo enlarged"
                           />
                         ) : (
                           <div className="w-8 h-8 rounded-full bg-army-900 border border-amber-500/40 text-amber-400 font-bold text-xs flex items-center justify-center shrink-0">
@@ -1800,6 +1818,20 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
                             <div className="flex items-center space-x-1 text-[10px] text-slate-500 dark:text-slate-400 font-sans mt-0.5 truncate max-w-xs" title={`Confidential Address: ${m.address}`}>
                               <Home className="h-3 w-3 shrink-0 text-amber-500/70" />
                               <span className="truncate">{m.address}</span>
+                            </div>
+                          )}
+                          {m.attachmentUrl && (
+                            <div className="flex items-center space-x-1 text-[10px] text-indigo-600 dark:text-indigo-400 font-mono mt-0.5 truncate max-w-xs">
+                              <Paperclip className="h-3 w-3 shrink-0" />
+                              <a
+                                href={m.attachmentUrl}
+                                target="_blank"
+                                rel="noopener noreferrer"
+                                className="truncate hover:underline font-bold"
+                                title={`Attached File: ${m.attachmentName || "Document"} (Click to open)`}
+                              >
+                                {m.attachmentName || "Attached Document"}
+                              </a>
                             </div>
                           )}
                         </div>
@@ -2444,6 +2476,78 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
                 </div>
               )}
 
+              {/* Supporting Document / Attachment (Optional) */}
+              <div className="space-y-1">
+                <div className="flex items-center justify-between">
+                  <label className="font-mono text-slate-500 uppercase text-[9px] font-bold">
+                    Supporting Document / Attachment (Optional)
+                  </label>
+                  <span className="text-[9px] font-mono text-slate-400">
+                    PDF, DOC, DOCX, JPG, PNG
+                  </span>
+                </div>
+                {form.attachmentUrl ? (
+                  <div className="flex items-center justify-between p-2.5 rounded bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800">
+                    <div className="flex items-center space-x-2 min-w-0">
+                      <Paperclip className="h-4 w-4 text-amber-500 shrink-0" />
+                      <div className="min-w-0">
+                        <span className="font-mono font-bold text-xs text-slate-800 dark:text-slate-200 truncate block">
+                          {form.attachmentName || "Attached File"}
+                        </span>
+                        <a
+                          href={form.attachmentUrl}
+                          target="_blank"
+                          rel="noopener noreferrer"
+                          className="text-[10px] text-amber-600 dark:text-amber-400 font-mono hover:underline flex items-center space-x-1"
+                        >
+                          <ExternalLink className="h-3 w-3" />
+                          <span>Open File in New Tab</span>
+                        </a>
+                      </div>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setForm({ ...form, attachmentUrl: "", attachmentName: "" })}
+                      className="p-1 text-red-500 hover:text-red-700 rounded hover:bg-red-50 dark:hover:bg-red-950/40 text-[10px] font-mono font-bold uppercase cursor-pointer"
+                      title="Remove attachment"
+                    >
+                      <Trash2 className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
+                ) : (
+                  <div className="flex gap-2">
+                    <input
+                      type="text"
+                      placeholder="Paste File URL or upload below"
+                      value={form.attachmentUrl}
+                      onChange={(e) => setForm({ ...form, attachmentUrl: e.target.value })}
+                      className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded py-1.5 px-3 w-full text-slate-900 dark:text-slate-100 placeholder:text-slate-400 dark:placeholder:text-slate-500 focus:outline-none focus:border-amber-500 text-xs"
+                    />
+                    <label className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 border border-slate-300 dark:border-slate-700 rounded px-3 py-1.5 font-mono text-[10px] font-bold cursor-pointer shrink-0 flex items-center justify-center text-slate-700 dark:text-slate-300">
+                      UPLOAD FILE
+                      <input
+                        type="file"
+                        accept=".pdf,.doc,.docx,.jpg,.jpeg,.png,.webp,.txt"
+                        className="hidden"
+                        onChange={async (e) => {
+                          const file = e.target.files?.[0];
+                          if (file) {
+                            try {
+                              showToast("Uploading document attachment...", "info");
+                              const res = await processAndUploadDocument(file, "documents");
+                              setForm({ ...form, attachmentUrl: res.url, attachmentName: res.name });
+                              showToast("Document attachment loaded successfully", "success");
+                            } catch (err: any) {
+                              showToast(err.message || "Failed to upload document", "error");
+                            }
+                          }
+                        }}
+                      />
+                    </label>
+                  </div>
+                )}
+              </div>
+
               <div className="flex space-x-2 pt-2">
                 <button
                   type="submit"
@@ -2466,6 +2570,55 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
           </div>
         )}
       </div>
+
+      {/* Photo Enlarge Lightbox Modal */}
+      {previewPhoto && (
+        <div
+          className="fixed inset-0 z-50 bg-black/85 backdrop-blur-sm flex items-center justify-center p-4"
+          onClick={() => setPreviewPhoto(null)}
+        >
+          <div
+            className="relative max-w-md w-full bg-slate-900 border border-amber-500/40 rounded-xl overflow-hidden shadow-2xl"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="bg-slate-950 px-4 py-3 flex items-center justify-between border-b border-slate-800">
+              <div className="truncate">
+                <span className="text-xs font-mono text-amber-400 font-bold uppercase block truncate">
+                  {previewPhoto.rank} • {previewPhoto.name}
+                </span>
+                {previewPhoto.id && (
+                  <span className="text-[10px] font-mono text-slate-400">ID: {previewPhoto.id}</span>
+                )}
+              </div>
+              <div className="flex items-center space-x-2 shrink-0">
+                <a
+                  href={previewPhoto.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  className="text-slate-400 hover:text-amber-400 p-1 rounded hover:bg-slate-800 transition-colors"
+                  title="Open original image"
+                >
+                  <ExternalLink className="h-4 w-4" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setPreviewPhoto(null)}
+                  className="text-slate-400 hover:text-white p-1 rounded hover:bg-slate-800 transition-colors cursor-pointer"
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
+            </div>
+            <div className="p-4 flex items-center justify-center bg-slate-950/60 max-h-[70vh] overflow-auto">
+              <img
+                src={previewPhoto.url}
+                alt={previewPhoto.name}
+                className="max-h-[60vh] w-auto max-w-full rounded-lg object-contain border border-slate-800 shadow-xl"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

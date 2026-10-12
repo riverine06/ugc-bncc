@@ -1,13 +1,13 @@
-import { uploadFileToStorage } from "../firebase";
-import { validateImageFile, sanitizeFilename, sanitizeStorageFolder } from "./fileValidation";
+import { storageService } from "../services/storageService";
+import { validateImageFile, validateDocumentFile, sanitizeFilename, sanitizeStorageFolder } from "./fileValidation";
 
 /**
  * Resizes and compresses an image File using HTML5 Canvas to ensure it stays small
- * (max dimension 800px, JPEG quality 0.75) so it will never exceed Firestore limits (~30-60KB).
+ * (max dimension 800px, JPEG quality 0.75).
  *
  * Enforces MIME and extension validation and file size restrictions.
- * Attempts to upload to Firebase Storage. If Firebase Storage succeeds, returns the Storage URL.
- * If Storage upload fails, errors out, or times out, seamlessly falls back to the compressed Data URL.
+ * Uploads to Google Drive via storageService. If Google Drive upload succeeds, returns the Drive URL.
+ * If Drive upload fails or is unavailable (e.g., unauthenticated public visitor), seamlessly falls back to the compressed Data URL.
  */
 export async function processAndUploadImage(
   file: File,
@@ -26,7 +26,7 @@ export async function processAndUploadImage(
   const rawDataUrl = await new Promise<string>((resolve, reject) => {
     const reader = new FileReader();
     reader.onload = (e) => resolve(e.target?.result as string);
-    reader.onerror = (err) => reject(new Error("Failed to read image file data."));
+    reader.onerror = () => reject(new Error("Failed to read image file data."));
     reader.readAsDataURL(file);
   });
 
@@ -62,7 +62,7 @@ export async function processAndUploadImage(
     img.src = rawDataUrl;
   });
 
-  // Convert compressedDataUrl to Blob for potential storage upload
+  // Convert compressedDataUrl to Blob for Google Drive storage upload
   let blob: Blob;
   try {
     const arr = compressedDataUrl.split(",");
@@ -78,20 +78,75 @@ export async function processAndUploadImage(
     blob = file;
   }
 
-  // 4. Attempt upload to Firebase Storage
+  // 4. Attempt upload to Google Drive via central storageService
   const cleanFolder = sanitizeStorageFolder(folder);
   const cleanFilename = sanitizeFilename(file.name);
 
   try {
-    const downloadUrl = await uploadFileToStorage(blob, cleanFolder, cleanFilename, onProgress);
+    const downloadUrl = await storageService.uploadFile(blob, cleanFolder, cleanFilename, onProgress);
     if (downloadUrl && typeof downloadUrl === "string" && downloadUrl.startsWith("http")) {
       return downloadUrl;
     }
   } catch (err: any) {
-    console.warn(`[imageUtils] Firebase Storage upload error (${err?.message || err}). Falling back to safe compressed Data URL.`);
+    console.warn(`[imageUtils] Google Drive upload error (${err?.message || err}). Falling back to safe compressed Data URL.`);
   }
 
   // Guaranteed fallback: return the lightweight compressed Data URL (~30-60KB)
   if (onProgress) onProgress(100);
   return compressedDataUrl;
 }
+
+/**
+ * Validates and uploads a document or attachment file (PDF, DOCX, DOC, JPG, PNG, TXT) to Google Drive.
+ * First attempts upload to Google Drive via storageService; if unavailable,
+ * falls back gracefully to a base64 Data URL so public forms submit reliably.
+ */
+export async function processAndUploadDocument(
+  file: File,
+  folder: string = "documents",
+  onProgress?: (progress: number) => void
+): Promise<{ url: string; name: string; size: number; type: string; driveFileId?: string; driveFolderId?: string }> {
+  // 1. Validate document file security and size (max 10MB)
+  const validation = validateDocumentFile(file, 10 * 1024 * 1024);
+  if (!validation.valid) {
+    throw new Error(validation.error || "Selected document failed security validation.");
+  }
+
+  const cleanFolder = sanitizeStorageFolder(folder);
+  const cleanFilename = sanitizeFilename(file.name);
+
+  // 2. Try upload to Google Drive via storageService
+  try {
+    const meta = await storageService.uploadFileWithMetadata(file, cleanFolder, cleanFilename, onProgress);
+    if (meta && meta.url && meta.url.startsWith("http")) {
+      return {
+        url: meta.url,
+        name: file.name,
+        size: file.size,
+        type: file.type || "application/octet-stream",
+        driveFileId: meta.driveFileId,
+        driveFolderId: meta.driveFolderId,
+      };
+    }
+  } catch (err: any) {
+    console.warn(`[documentUtils] Google Drive upload error (${err?.message || err}). Falling back to Data URL.`);
+  }
+
+  // 3. Fallback to Data URL for resilience
+  const dataUrl = await new Promise<string>((resolve, reject) => {
+    const reader = new FileReader();
+    reader.onload = (e) => resolve(e.target?.result as string);
+    reader.onerror = () => reject(new Error("Failed to read document file."));
+    reader.readAsDataURL(file);
+  });
+
+  if (onProgress) onProgress(100);
+  return {
+    url: dataUrl,
+    name: file.name,
+    size: file.size,
+    type: file.type || "application/octet-stream",
+  };
+}
+
+

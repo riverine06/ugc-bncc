@@ -1,4 +1,12 @@
-import { uploadFileToStorage, deleteFileFromStorage } from "../../firebase";
+import {
+  storageService as driveStorageService,
+  uploadFile as driveUploadFile,
+  deleteFile as driveDeleteFile,
+  replaceFile,
+  getFileUrl,
+  getFileMetadata,
+  listFiles,
+} from "../storageService";
 
 export async function uploadFile(
   file: File | Blob,
@@ -6,16 +14,20 @@ export async function uploadFile(
   filename?: string,
   onProgress?: (progress: number) => void
 ): Promise<string> {
-  return uploadFileToStorage(file, folder, filename, onProgress);
+  return driveUploadFile(file, folder, filename, onProgress);
 }
 
 export async function deleteFile(url: string): Promise<void> {
-  return deleteFileFromStorage(url);
+  return driveDeleteFile(url);
 }
 
 export const storageService = {
+  ...driveStorageService,
   uploadFile,
   deleteFile,
-  uploadFileToStorage,
-  deleteFileFromStorage
+  replaceFile,
+  getFileUrl,
+  getFileMetadata,
+  listFiles,
 };
+

@@ -46,6 +46,7 @@ import {
   generateId
 } from "../firebaseService";
 import SEO from "./SEO";
+import { generatePlatoonBiography } from "../utils/biographyGenerator";
 
 interface CadetProfileProps {
   memberId: string;
@@ -1085,6 +1086,7 @@ export default function CadetProfile({ memberId, onBack, currentUser }: CadetPro
     let rawCamps: Camp[] = [];
     let rawEvents: any[] = [];
     let rawEventRegistrations: any[] = [];
+    let rawEventAttendance: any[] = [];
     let rawApplications: PlatoonApplication[] = [];
 
     const processDossier = () => {
@@ -1093,18 +1095,21 @@ export default function CadetProfile({ memberId, onBack, currentUser }: CadetPro
       }
 
       const promotions = rawPromotions.filter((p) => p.memberId === memberId);
-      const leadership = rawLeadership.filter((l) => l.memberId === memberId);
+      const leadership = rawLeadership.filter((l) => l.memberId === memberId || l.cadetId === memberId);
       const achievements = rawAchievements.filter((a) => a.memberId === memberId || a.recipientId === memberId || a.cadetId === memberId);
       const certificates = rawCertificates.filter((c) => c.memberId === memberId);
       const activities = rawActivities.filter((a) => a.memberId === memberId);
 
-      // Camps - Deduplicate by campId or campName
+      // Camps - Deduplicate by campId or campName and ignore deleted camps
       const participantRecords = rawCampParticipants.filter((cp) => cp.memberId === memberId);
       const campsWithRoles: any[] = [];
       const seenCampKeys = new Set<string>();
 
       participantRecords.forEach((pr) => {
         const campInfo = rawCamps.find((c) => c.id === pr.campId);
+        if (!campInfo && !pr.campName && rawCamps.length > 0) {
+          return;
+        }
         const campName = campInfo?.name || pr.campName || "Battalion Camp";
         const key = `${pr.campId || ""}_${campName.toLowerCase().trim()}`;
         if (!seenCampKeys.has(key)) {
@@ -1210,20 +1215,46 @@ export default function CadetProfile({ memberId, onBack, currentUser }: CadetPro
 
       const combinedAchievements = Array.from(uniqueAchievementsMap.values());
 
-      // Events
+      // Events (Approved Event Registrations + Present Event Attendance, excluding deleted events)
+      const eventsMap = new Map<string, any>();
+
       const registrations = rawEventRegistrations.filter(
-        (er) => er.memberIdStr === memberId && er.status === "Approved"
+        (er) => (er.memberIdStr === memberId || er.memberId === memberId) && er.status === "Approved"
       );
-      const events = registrations.map((r) => {
+      registrations.forEach((r) => {
         const eventInfo = rawEvents.find((e) => e.id === r.eventId);
-        return {
-          eventId: r.eventId,
-          eventName: eventInfo?.name || "Unknown Event",
-          eventType: eventInfo?.eventType,
-          date: eventInfo?.date || "",
-          role: r.notes || "Participant",
-        };
+        if (!eventInfo) return;
+        const key = r.eventId || eventInfo.name.toLowerCase().trim();
+        if (!eventsMap.has(key)) {
+          eventsMap.set(key, {
+            eventId: r.eventId,
+            eventName: eventInfo.name,
+            eventType: eventInfo.eventType,
+            date: eventInfo.date || "",
+            role: r.notes || "Participant",
+          });
+        }
       });
+
+      const attendances = rawEventAttendance.filter(
+        (att) => att.memberId === memberId && att.status === "Present"
+      );
+      attendances.forEach((att) => {
+        const eventInfo = rawEvents.find((e) => e.id === att.eventId);
+        if (!eventInfo) return;
+        const key = att.eventId || eventInfo.name.toLowerCase().trim();
+        if (!eventsMap.has(key)) {
+          eventsMap.set(key, {
+            eventId: att.eventId,
+            eventName: eventInfo.name,
+            eventType: eventInfo.eventType,
+            date: eventInfo.date || "",
+            role: "Participant",
+          });
+        }
+      });
+
+      const events = Array.from(eventsMap.values());
 
       // GENERATE CHRONOLOGICAL TIMELINE (Deduplicated)
       interface TimelineItem {
@@ -1406,11 +1437,17 @@ export default function CadetProfile({ memberId, onBack, currentUser }: CadetPro
     });
 
     let unsubEventRegs = () => {};
+    let unsubEventAtt = () => {};
     let unsubApplications = () => {};
 
     if (currentUser && hasEditorPrivileges(currentUser.role)) {
       unsubEventRegs = subscribeToCollection<any>("eventRegistrations", (list) => {
         rawEventRegistrations = list;
+        processDossier();
+      });
+
+      unsubEventAtt = subscribeToCollection<any>("eventAttendance", (list) => {
+        rawEventAttendance = list;
         processDossier();
       });
 
@@ -1431,6 +1468,7 @@ export default function CadetProfile({ memberId, onBack, currentUser }: CadetPro
       unsubCamps();
       unsubEvents();
       unsubEventRegs();
+      unsubEventAtt();
       unsubApplications();
     };
   }, [memberId, currentUser]);
@@ -1519,7 +1557,18 @@ export default function CadetProfile({ memberId, onBack, currentUser }: CadetPro
     );
   }
 
-  const { member, promotions, leadership, achievements, camps, events, timeline, activities } = dossier;
+  const { member, promotions, leadership, achievements, certificates, camps, events, timeline, activities } = dossier;
+
+  const autoBiography = generatePlatoonBiography({
+    member,
+    promotions,
+    leadership,
+    achievements,
+    certificates,
+    camps,
+    events,
+    activities,
+  });
 
 
 
@@ -1896,11 +1945,16 @@ export default function CadetProfile({ memberId, onBack, currentUser }: CadetPro
 
             {/* Biography */}
             <div>
-              <span className="text-[9px] font-mono text-slate-400 block uppercase mb-1">
-                Platoon Biography
-              </span>
-              <p className="text-slate-700 dark:text-slate-300 text-xs leading-relaxed font-sans font-light bg-slate-50 dark:bg-slate-950 p-4 rounded border border-slate-100 dark:border-slate-800 italic">
-                "{member.biography}"
+              <div className="flex flex-wrap items-center justify-between gap-2 mb-1">
+                <span className="text-[9px] font-mono text-slate-400 block uppercase">
+                  Platoon Biography
+                </span>
+                <span className="text-[8px] font-mono text-slate-400 dark:text-slate-500 uppercase tracking-wider">
+                  AUTO-GENERATED FROM VERIFIED PLATOON RECORDS
+                </span>
+              </div>
+              <p className="text-slate-700 dark:text-slate-300 text-xs leading-relaxed font-sans font-light bg-slate-50 dark:bg-slate-950 p-4 rounded border border-slate-100 dark:border-slate-800">
+                {autoBiography}
               </p>
             </div>
 

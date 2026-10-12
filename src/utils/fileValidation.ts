@@ -101,16 +101,24 @@ export function sanitizeFilename(filename: string): string {
 export function sanitizeStorageFolder(folder: string): string {
   const allowedFolders = [
     "cadets",
+    "avatars",
+    "profiles",
+    "camps",
+    "events",
     "gallery",
+    "achievements",
     "images",
     "documents",
+    "cadet_records",
     "admin_documents",
+    "internal_documents",
     "applications",
-    "avatars",
+    "attachments",
+    "contact-attachments",
     "uploads"
   ];
   
-  const clean = folder.toLowerCase().replace(/[^a-z0-9_-]/g, "");
+  const clean = (folder || "uploads").toLowerCase().replace(/[^a-z0-9_-]/g, "");
   if (allowedFolders.includes(clean)) {
     return clean;
   }

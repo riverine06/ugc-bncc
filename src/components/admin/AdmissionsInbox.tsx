@@ -2,7 +2,8 @@ import React from "react";
 import { 
   Check, X, Shield, Clock, FileSpreadsheet, Search, ArrowUpDown, 
   ChevronLeft, ChevronRight, Copy, AlertTriangle, AlertCircle, XCircle, Trash2,
-  Download, Image as ImageIcon, ZoomIn, CheckSquare, Eye, FileText, ExternalLink, User, Mail, Phone, MapPin, Award, Tent, Calendar
+  Download, Image as ImageIcon, ZoomIn, CheckSquare, Eye, FileText, ExternalLink, User, Mail, Phone, MapPin, Award, Tent, Calendar,
+  Paperclip, File, Home, RotateCcw
 } from "lucide-react";
 import { PlatoonApplication, Member, BNCCRank, MemberStatus } from "../../types";
 import { updateDocument, createDocument, deleteDocument, softDeleteRecord, generateId } from "../../firebaseService";
@@ -134,7 +135,11 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
           currentProfession: app.currentProfession || "",
           currentOrganization: app.currentOrganization || "",
           currentCity: app.currentCity || "",
-          cadetIdImage: ""
+          cadetIdImage: "",
+          attachmentUrl: app.attachmentUrl || "",
+          attachmentName: app.attachmentName || "",
+          attachmentSize: app.attachmentSize || 0,
+          attachmentType: app.attachmentType || "",
         };
 
         // Create the cadet document
@@ -212,6 +217,68 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
       onConfirm: async () => {
         setConfirmDialog(null);
         await handleProcess(appId, "Rejected");
+      }
+    });
+  };
+
+  const handleRestore = (appId: string, name: string) => {
+    setConfirmDialog({
+      title: "Restore Rejected Application",
+      message: `Are you sure you want to restore the rejected application for "${name}" back to Pending status?`,
+      confirmLabel: "RESTORE TO PENDING",
+      onConfirm: async () => {
+        setConfirmDialog(null);
+        setProcessingId(appId);
+        try {
+          await updateDocument("applications", appId, { status: "Pending" });
+          setLocalApplications((prev) =>
+            prev.map((a) => (a.id === appId ? { ...a, status: "Pending" } : a))
+          );
+          setDetailedApp((prev) =>
+            prev && prev.id === appId ? { ...prev, status: "Pending" } : prev
+          );
+          showToast(`Application for "${name}" restored to Pending status.`, "success");
+          setSelectedIds((prev) => prev.filter((id) => id !== appId));
+          onRefresh();
+        } catch (err: any) {
+          showToast(err.message || "Failed to restore application.", "error");
+        } finally {
+          setProcessingId(null);
+        }
+      }
+    });
+  };
+
+  const handleBulkRestore = () => {
+    const rejectedSelectedIds = selectedIds.filter((id) => {
+      const app = localApplications.find((a) => a.id === id);
+      return app?.status === "Rejected";
+    });
+    if (rejectedSelectedIds.length === 0) return;
+
+    setConfirmDialog({
+      title: "Bulk Restore Rejected Applications",
+      message: `Are you sure you want to restore ${rejectedSelectedIds.length} rejected application(s) back to Pending status?`,
+      confirmLabel: `RESTORE ${rejectedSelectedIds.length} APPLICATION(S)`,
+      onConfirm: async () => {
+        try {
+          let count = 0;
+          for (const id of rejectedSelectedIds) {
+            await updateDocument("applications", id, { status: "Pending" });
+            count++;
+          }
+          setLocalApplications((prev) =>
+            prev.map((a) =>
+              rejectedSelectedIds.includes(a.id) ? { ...a, status: "Pending" } : a
+            )
+          );
+          showToast(`Successfully restored ${count} application(s) to Pending.`, "success");
+          setSelectedIds([]);
+          onRefresh();
+        } catch (err: any) {
+          showToast(err.message || "Failed to restore selected applications.", "error");
+        }
+        setConfirmDialog(null);
       }
     });
   };
@@ -357,6 +424,8 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
       "Registered Camps Details",
       "Submission Timestamp",
       "Application Status",
+      "Attached Document URL",
+      "Attached Document Name",
     ];
 
     const escapeCSV = (val: any) => {
@@ -399,6 +468,8 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
           campDetails,
           new Date(app.submittedAt).toISOString(),
           app.status,
+          app.attachmentUrl || "",
+          app.attachmentName || "",
         ]
           .map(escapeCSV)
           .join(",");
@@ -643,6 +714,17 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
                 >
                   <XCircle className="h-3.5 w-3.5" />
                   <span>Bulk Reject</span>
+                </button>
+              )}
+
+              {localApplications.some((a) => selectedIds.includes(a.id) && a.status === "Rejected") && (
+                <button
+                  onClick={handleBulkRestore}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-mono font-bold uppercase py-1.5 px-3 rounded text-[10px] flex items-center space-x-1.5 cursor-pointer transition-colors shadow-sm"
+                  title="Restore selected rejected applications back to Pending"
+                >
+                  <RotateCcw className="h-3.5 w-3.5" />
+                  <span>Restore Rejected</span>
                 </button>
               )}
             </>
@@ -920,6 +1002,23 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
                           <span className="text-slate-700 dark:text-slate-200 font-sans line-clamp-1 text-[11px]" title={app.address}>{app.address}</span>
                         </div>
                       )}
+                      {app.attachmentUrl && (
+                        <div className="col-span-2 pt-1.5 border-t border-slate-200/60 dark:border-slate-800/80 flex items-center justify-between">
+                          <div className="flex items-center space-x-1.5 text-indigo-600 dark:text-indigo-400 text-[10px] font-mono font-bold truncate">
+                            <Paperclip className="h-3 w-3 shrink-0" />
+                            <span className="truncate">{app.attachmentName || "Attached Document"}</span>
+                          </div>
+                          <a
+                            href={app.attachmentUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            className="text-[10px] font-mono text-amber-500 hover:text-amber-600 dark:hover:text-amber-400 font-bold shrink-0 ml-2 uppercase underline"
+                            onClick={(e) => e.stopPropagation()}
+                          >
+                            View File
+                          </a>
+                        </div>
+                      )}
                     </div>
 
                     {/* Achievements history */}
@@ -1011,14 +1110,24 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
                     </>
                   )}
                   {app.status === "Rejected" && (
-                    <button
-                      onClick={() => handleDelete(app.id, app.fullName)}
-                      className="flex-1 bg-rose-600/90 hover:bg-rose-700 text-white font-mono font-bold uppercase py-1.5 rounded text-[10px] flex items-center justify-center space-x-1.5 cursor-pointer transition-colors shadow-sm"
-                      title="Permanently remove rejected application from database"
-                    >
-                      <Trash2 className="h-3.5 w-3.5" />
-                      <span>DELETE REJECTED RECORD</span>
-                    </button>
+                    <>
+                      <button
+                        onClick={() => handleRestore(app.id, app.fullName)}
+                        className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-mono font-bold uppercase py-1.5 rounded text-[10px] flex items-center justify-center space-x-1.5 cursor-pointer transition-colors shadow-sm"
+                        title="Restore rejected application to Pending status"
+                      >
+                        <RotateCcw className="h-3.5 w-3.5" />
+                        <span>RESTORE</span>
+                      </button>
+                      <button
+                        onClick={() => handleDelete(app.id, app.fullName)}
+                        className="flex-1 bg-rose-600/90 hover:bg-rose-700 text-white font-mono font-bold uppercase py-1.5 rounded text-[10px] flex items-center justify-center space-x-1.5 cursor-pointer transition-colors shadow-sm"
+                        title="Move rejected application to Recycle Bin"
+                      >
+                        <Trash2 className="h-3.5 w-3.5" />
+                        <span>DELETE REJECTED</span>
+                      </button>
+                    </>
                   )}
                   {app.status === "Approved" && (
                     <div className="flex-1 flex items-center justify-between pl-1">
@@ -1359,6 +1468,47 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
                 </div>
               </div>
 
+              {/* Supporting Document Attachment */}
+              {detailedApp.attachmentUrl && (
+                <div className="p-4 rounded-xl bg-indigo-50/60 dark:bg-indigo-950/20 border border-indigo-200 dark:border-indigo-800 space-y-3">
+                  <div className="flex items-center justify-between">
+                    <h4 className="font-mono text-[11px] uppercase font-bold text-indigo-700 dark:text-indigo-400 tracking-wider flex items-center space-x-1.5">
+                      <Paperclip className="h-4 w-4" />
+                      <span>Supporting File Attachment</span>
+                    </h4>
+                    {detailedApp.attachmentSize ? (
+                      <span className="text-[10px] font-mono text-slate-500">
+                        {(detailedApp.attachmentSize / (1024 * 1024)).toFixed(2)} MB
+                      </span>
+                    ) : null}
+                  </div>
+                  <div className="flex items-center justify-between p-3 bg-white dark:bg-slate-900 rounded-lg border border-slate-200 dark:border-slate-800">
+                    <div className="flex items-center space-x-3 min-w-0">
+                      <File className="h-6 w-6 text-indigo-500 shrink-0" />
+                      <div className="min-w-0">
+                        <span className="font-mono font-bold text-xs text-slate-900 dark:text-slate-100 block truncate">
+                          {detailedApp.attachmentName || "Attached Document"}
+                        </span>
+                        <span className="text-[10px] font-mono text-slate-400 block truncate">
+                          {detailedApp.attachmentType || "Document File"}
+                        </span>
+                      </div>
+                    </div>
+                    <div className="flex items-center space-x-2 shrink-0">
+                      <a
+                        href={detailedApp.attachmentUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="px-3 py-1.5 bg-indigo-600 hover:bg-indigo-700 text-white rounded text-xs font-mono font-bold flex items-center space-x-1 transition-colors"
+                      >
+                        <ExternalLink className="h-3.5 w-3.5" />
+                        <span>View Document</span>
+                      </a>
+                    </div>
+                  </div>
+                </div>
+              )}
+
               {/* Academic & Service Credentials */}
               <div>
                 <h4 className="font-mono text-[11px] uppercase font-bold text-slate-400 tracking-wider mb-2 flex items-center space-x-1.5">
@@ -1494,6 +1644,20 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
                       <span>Reject</span>
                     </button>
                   </>
+                )}
+                {detailedApp.status === "Rejected" && (
+                  <button
+                    onClick={() => {
+                      const target = detailedApp;
+                      setDetailedApp(null);
+                      handleRestore(target.id, target.fullName);
+                    }}
+                    className="px-4 py-2 bg-emerald-600 hover:bg-emerald-700 text-white rounded-lg text-xs font-mono font-bold uppercase transition-colors cursor-pointer flex items-center space-x-1.5 shadow-sm"
+                    title="Restore rejected application to Pending status"
+                  >
+                    <RotateCcw className="h-3.5 w-3.5" />
+                    <span>Restore to Pending</span>
+                  </button>
                 )}
                 <button
                   onClick={() => {

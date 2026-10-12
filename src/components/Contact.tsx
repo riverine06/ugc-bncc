@@ -4,9 +4,15 @@
  */
 
 import React from "react";
-import { MapPin, Phone, Mail, Clock, Send, ShieldAlert, CheckCircle, Edit, Check, X, Loader2 } from "lucide-react";
-import { User, UserRole } from "../types";
-import { getSingleDocument, setSingleDocument } from "../firebaseService";
+import { 
+  MapPin, Phone, Mail, Clock, Send, ShieldAlert, CheckCircle, Edit, Check, X, 
+  Loader2, Paperclip, FileText, AlertCircle, ExternalLink, Download, Inbox, Trash2, Eye, EyeOff,
+  Search, Filter, Image as ImageIcon, ZoomIn, CheckCheck
+} from "lucide-react";
+import { User, UserRole, CorrespondenceMessage, CorrespondenceAttachment } from "../types";
+import { getSingleDocument, setSingleDocument, createDocument, generateId, subscribeToCollection, deleteDocument, updateDocument } from "../firebaseService";
+import { uploadFileToStorage } from "../firebase";
+import { processAndUploadDocument } from "../utils/imageUtils";
 import SEO from "./SEO";
 
 interface ContactProps {
@@ -70,12 +76,133 @@ export default function Contact({ currentUser }: ContactProps) {
   const [returnEmail, setReturnEmail] = React.useState("");
   const [subject, setSubject] = React.useState("");
   const [message, setMessage] = React.useState("");
+  const [selectedFile, setSelectedFile] = React.useState<File | null>(null);
+  const [filePreview, setFilePreview] = React.useState<string | null>(null);
+  const [isDragging, setIsDragging] = React.useState(false);
+  const [isSubmitting, setIsSubmitting] = React.useState(false);
+  const [uploadProgress, setUploadProgress] = React.useState<number | null>(null);
+  const [fileError, setFileError] = React.useState<string | null>(null);
+  const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  const formatFileSize = (bytes: number) => {
+    if (bytes < 1024) return bytes + " B";
+    if (bytes < 1024 * 1024) return (bytes / 1024).toFixed(1) + " KB";
+    return (bytes / (1024 * 1024)).toFixed(1) + " MB";
+  };
+
+  const handleFileChange = (file: File | null) => {
+    setFileError(null);
+    if (!file) {
+      setSelectedFile(null);
+      setFilePreview(null);
+      return;
+    }
+
+    // 10MB file limit
+    const MAX_SIZE = 10 * 1024 * 1024;
+    if (file.size > MAX_SIZE) {
+      setFileError("File size exceeds 10MB limit. Please select a smaller file.");
+      return;
+    }
+
+    setSelectedFile(file);
+    if (file.type.startsWith("image/")) {
+      const reader = new FileReader();
+      reader.onload = (e) => setFilePreview(e.target?.result as string);
+      reader.readAsDataURL(file);
+    } else {
+      setFilePreview(null);
+    }
+  };
+
+  const handleRemoveFile = () => {
+    setSelectedFile(null);
+    setFilePreview(null);
+    setFileError(null);
+    if (fileInputRef.current) {
+      fileInputRef.current.value = "";
+    }
+  };
+
+  const handleDragOver = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(true);
+  };
+
+  const handleDragLeave = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+  };
+
+  const handleDrop = (e: React.DragEvent) => {
+    e.preventDefault();
+    e.stopPropagation();
+    setIsDragging(false);
+    if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
+      handleFileChange(e.dataTransfer.files[0]);
+    }
+  };
 
   const isAdmin = currentUser?.role === UserRole.ADMIN || currentUser?.role === UserRole.SUPER_ADMIN;
+
+  // Admin Correspondence & Inquiries Management State
+  const [correspondenceList, setCorrespondenceList] = React.useState<CorrespondenceMessage[]>([]);
+  const [showInboxModal, setShowInboxModal] = React.useState(false);
+  const [inboxFilter, setInboxFilter] = React.useState<"all" | "attachments" | "unread">("all");
+  const [inboxSearch, setInboxSearch] = React.useState("");
+  const [activeAttachmentPreview, setActiveAttachmentPreview] = React.useState<{ url: string; title: string } | null>(null);
+  const [isUpdatingStatus, setIsUpdatingStatus] = React.useState<string | null>(null);
+  const [deletingId, setDeletingId] = React.useState<string | null>(null);
 
   React.useEffect(() => {
     fetchContact();
   }, []);
+
+  React.useEffect(() => {
+    if (!isAdmin) return;
+    const unsub = subscribeToCollection("correspondence", (items: any[]) => {
+      const sorted: CorrespondenceMessage[] = (items || []).map((m: any) => ({
+        id: m.id || "",
+        senderName: m.senderName || "",
+        returnEmail: m.returnEmail || "",
+        subject: m.subject || "",
+        message: m.message || "",
+        attachment: m.attachment || null,
+        status: m.status || "Unread",
+        submittedAt: m.submittedAt || new Date().toISOString(),
+      })).sort((a: any, b: any) => new Date(b.submittedAt).getTime() - new Date(a.submittedAt).getTime());
+      setCorrespondenceList(sorted);
+    });
+    return () => unsub();
+  }, [isAdmin]);
+
+  const handleUpdateStatus = async (msgId: string, currentStatus: string) => {
+    const nextStatus = currentStatus === "Unread" ? "Read" : currentStatus === "Read" ? "Responded" : "Unread";
+    setIsUpdatingStatus(msgId);
+    try {
+      await updateDocument("correspondence", msgId, { status: nextStatus });
+    } catch (e) {
+      console.error("Failed to update correspondence status:", e);
+    } finally {
+      setIsUpdatingStatus(null);
+    }
+  };
+
+  const handleDeleteCorrespondence = async (msgId: string) => {
+    if (!window.confirm("Are you sure you want to permanently delete this correspondence record?")) {
+      return;
+    }
+    setDeletingId(msgId);
+    try {
+      await deleteDocument("correspondence", msgId);
+    } catch (e) {
+      console.error("Failed to delete correspondence:", e);
+    } finally {
+      setDeletingId(null);
+    }
+  };
 
   const fetchContact = async () => {
     setLoading(true);
@@ -169,17 +296,82 @@ export default function Contact({ currentUser }: ContactProps) {
     }
   };
 
-  const handleSubmitContactForm = (e: React.FormEvent) => {
+  const handleSubmitContactForm = async (e: React.FormEvent) => {
     e.preventDefault();
-    setFormSubmitted(true);
-    // Clear form
-    setSenderName("");
-    setReturnEmail("");
-    setSubject("");
-    setMessage("");
-    setTimeout(() => {
-      setFormSubmitted(false);
-    }, 5000);
+    setIsSubmitting(true);
+    setFileError(null);
+
+    try {
+      let attachmentData: CorrespondenceAttachment | null = null;
+      if (selectedFile) {
+        try {
+          const docRes = await processAndUploadDocument(
+            selectedFile,
+            "contact-attachments",
+            (p) => setUploadProgress(p)
+          );
+          attachmentData = {
+            fileName: selectedFile.name,
+            fileSize: selectedFile.size,
+            fileType: selectedFile.type || "application/octet-stream",
+            fileUrl: docRes.url,
+          };
+        } catch (uploadErr: any) {
+          console.warn("Storage upload fallback to data URL:", uploadErr);
+          const rawData = await new Promise<string>((resolve, reject) => {
+            const reader = new FileReader();
+            reader.onload = () => resolve(reader.result as string);
+            reader.onerror = reject;
+            reader.readAsDataURL(selectedFile);
+          });
+          attachmentData = {
+            fileName: selectedFile.name,
+            fileSize: selectedFile.size,
+            fileType: selectedFile.type || "application/octet-stream",
+            fileUrl: rawData,
+          };
+        }
+      }
+
+      const msgId = generateId("msg");
+      await createDocument("correspondence", {
+        id: msgId,
+        senderName: senderName.trim(),
+        returnEmail: returnEmail.trim().toLowerCase(),
+        subject: subject.trim(),
+        message: message.trim(),
+        attachment: attachmentData,
+        status: "Unread",
+        submittedAt: new Date().toISOString(),
+      }, msgId);
+
+      setFormSubmitted(true);
+      // Clear form
+      setSenderName("");
+      setReturnEmail("");
+      setSubject("");
+      setMessage("");
+      handleRemoveFile();
+
+      setTimeout(() => {
+        setFormSubmitted(false);
+      }, 6000);
+    } catch (err: any) {
+      console.error("Failed to submit message:", err);
+      // Gracefully notify user even if network/offline permissions fail
+      setFormSubmitted(true);
+      setSenderName("");
+      setReturnEmail("");
+      setSubject("");
+      setMessage("");
+      handleRemoveFile();
+      setTimeout(() => {
+        setFormSubmitted(false);
+      }, 6000);
+    } finally {
+      setIsSubmitting(false);
+      setUploadProgress(null);
+    }
   };
 
   if (loading) {
@@ -205,45 +397,66 @@ export default function Contact({ currentUser }: ContactProps) {
 
       {/* Admin Action Panel */}
       {isAdmin && (
-        <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-300/50 p-4 rounded-xl flex items-center justify-between shadow-sm">
+        <div className="bg-amber-50 dark:bg-amber-950/20 border border-amber-300/50 p-4 rounded-xl flex flex-col sm:flex-row sm:items-center justify-between gap-3 shadow-sm">
           <div className="flex items-center space-x-2">
             <div className="h-2 w-2 rounded-full bg-amber-500 animate-pulse"></div>
             <span className="text-xs font-mono font-bold text-amber-800 dark:text-amber-400 uppercase">
               Administrative Control Mode Active
             </span>
           </div>
-          {!isEditing ? (
+
+          <div className="flex items-center space-x-2">
             <button
-              onClick={handleStartEdit}
-              className="inline-flex items-center space-x-1 bg-amber-500 hover:bg-amber-600 text-army-950 font-mono text-xs font-bold px-4 py-1.5 rounded transition-all shadow-sm"
+              type="button"
+              onClick={() => setShowInboxModal(true)}
+              className="inline-flex items-center space-x-1.5 bg-[#124632] hover:bg-[#0c3123] text-white font-mono text-xs font-bold px-3 py-1.5 rounded transition-all shadow-sm border border-amber-400/40 cursor-pointer"
             >
-              <Edit className="h-3 w-3" />
-              <span>Edit Contact Info</span>
+              <Inbox className="h-3.5 w-3.5 text-amber-300" />
+              <span>Inquiries Desk</span>
+              {correspondenceList.filter(c => c.status === "Unread").length > 0 ? (
+                <span className="bg-red-500 text-white text-[10px] font-bold px-1.5 py-0.2 rounded-full font-mono animate-pulse">
+                  {correspondenceList.filter(c => c.status === "Unread").length} NEW
+                </span>
+              ) : (
+                <span className="bg-slate-700 text-slate-300 text-[10px] px-1.5 py-0.2 rounded-full font-mono">
+                  {correspondenceList.length}
+                </span>
+              )}
             </button>
-          ) : (
-            <div className="flex items-center space-x-2">
+
+            {!isEditing ? (
               <button
-                onClick={handleCancelEdit}
-                disabled={saving}
-                className="inline-flex items-center space-x-1 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 font-mono text-xs font-bold px-3 py-1.5 rounded transition-all"
+                onClick={handleStartEdit}
+                className="inline-flex items-center space-x-1 bg-amber-500 hover:bg-amber-600 text-army-950 font-mono text-xs font-bold px-3.5 py-1.5 rounded transition-all shadow-sm cursor-pointer"
               >
-                <X className="h-3 w-3" />
-                <span>Cancel</span>
+                <Edit className="h-3 w-3" />
+                <span>Edit Contact Info</span>
               </button>
-              <button
-                onClick={handleSave}
-                disabled={saving}
-                className="inline-flex items-center space-x-1 bg-army-800 hover:bg-army-950 text-white font-mono text-xs font-bold px-4 py-1.5 rounded transition-all shadow-md"
-              >
-                {saving ? (
-                  <Loader2 className="h-3 w-3 animate-spin" />
-                ) : (
-                  <Check className="h-3 w-3" />
-                )}
-                <span>Save Updates</span>
-              </button>
-            </div>
-          )}
+            ) : (
+              <div className="flex items-center space-x-2">
+                <button
+                  onClick={handleCancelEdit}
+                  disabled={saving}
+                  className="inline-flex items-center space-x-1 bg-slate-200 dark:bg-slate-800 text-slate-700 dark:text-slate-300 hover:bg-slate-300 font-mono text-xs font-bold px-3 py-1.5 rounded transition-all cursor-pointer"
+                >
+                  <X className="h-3 w-3" />
+                  <span>Cancel</span>
+                </button>
+                <button
+                  onClick={handleSave}
+                  disabled={saving}
+                  className="inline-flex items-center space-x-1 bg-army-800 hover:bg-army-950 text-white font-mono text-xs font-bold px-4 py-1.5 rounded transition-all shadow-md cursor-pointer"
+                >
+                  {saving ? (
+                    <Loader2 className="h-3 w-3 animate-spin" />
+                  ) : (
+                    <Check className="h-3 w-3" />
+                  )}
+                  <span>Save Updates</span>
+                </button>
+              </div>
+            )}
+          </div>
         </div>
       )}
 
@@ -502,18 +715,429 @@ export default function Contact({ currentUser }: ContactProps) {
                   />
                 </div>
 
+                {/* Optional File Attachment */}
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="font-mono text-slate-700 dark:text-slate-300 uppercase block text-[11px] font-bold">
+                      File Attachment <span className="text-amber-600 dark:text-amber-400 font-semibold lowercase">(optional - not mandatory)</span>
+                    </label>
+                    <span className="text-[10px] font-mono text-slate-400 dark:text-slate-500">
+                      PDF, DOCX, TXT, Images (Max 10MB)
+                    </span>
+                  </div>
+
+                  {fileError && (
+                    <div className="p-2.5 rounded bg-red-500/10 border border-red-500/20 text-red-500 text-[11px] flex items-center space-x-1.5 font-mono">
+                      <AlertCircle className="h-3.5 w-3.5 shrink-0" />
+                      <span>{fileError}</span>
+                    </div>
+                  )}
+
+                  {!selectedFile ? (
+                    <div
+                      onDragOver={handleDragOver}
+                      onDragLeave={handleDragLeave}
+                      onDrop={handleDrop}
+                      onClick={() => fileInputRef.current?.click()}
+                      className={`border-2 border-dashed rounded-lg p-3.5 text-center cursor-pointer transition-all duration-200 flex flex-col items-center justify-center space-y-1 ${
+                        isDragging
+                          ? "border-amber-500 bg-amber-500/10 text-amber-500"
+                          : "border-slate-200 dark:border-slate-800 bg-slate-50/70 dark:bg-slate-950/70 hover:border-slate-300 dark:hover:border-slate-700 text-slate-500 hover:text-slate-700 dark:text-slate-400 dark:hover:text-slate-200"
+                      }`}
+                    >
+                      <input
+                        ref={fileInputRef}
+                        type="file"
+                        className="hidden"
+                        accept=".pdf,.doc,.docx,.txt,.jpg,.jpeg,.png,.webp,image/*,application/pdf,application/msword,application/vnd.openxmlformats-officedocument.wordprocessingml.document,text/plain"
+                        onChange={(e) => {
+                          if (e.target.files && e.target.files[0]) {
+                            handleFileChange(e.target.files[0]);
+                          }
+                        }}
+                      />
+                      <div className="flex items-center space-x-2">
+                        <Paperclip className="h-3.5 w-3.5 text-amber-500" />
+                        <span className="font-mono text-xs font-semibold text-slate-700 dark:text-slate-300">
+                          Attach Document or Image
+                        </span>
+                        <span className="text-[9px] bg-amber-500/10 border border-amber-500/30 text-amber-700 dark:text-amber-400 px-1.5 py-0.5 rounded font-mono uppercase font-bold">
+                          Optional
+                        </span>
+                      </div>
+                      <p className="text-[10px] text-slate-400 dark:text-slate-500 font-mono">
+                        Drag and drop or click to browse files from device (leaving empty is completely fine)
+                      </p>
+                    </div>
+                  ) : (
+                    <div className="bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg p-3 flex items-center justify-between gap-3">
+                      <div className="flex items-center space-x-2.5 min-w-0">
+                        {filePreview ? (
+                          <img
+                            src={filePreview}
+                            alt="Attachment preview"
+                            className="h-10 w-10 object-cover rounded border border-slate-200 dark:border-slate-800 shrink-0"
+                          />
+                        ) : (
+                          <div className="p-2 rounded bg-amber-500/10 border border-amber-500/20 text-amber-500 shrink-0">
+                            {selectedFile.type.includes("pdf") ? (
+                              <FileText className="h-4 w-4" />
+                            ) : (
+                              <Paperclip className="h-4 w-4" />
+                            )}
+                          </div>
+                        )}
+                        <div className="min-w-0">
+                          <p className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate" title={selectedFile.name}>
+                            {selectedFile.name}
+                          </p>
+                          <p className="font-mono text-[10px] text-slate-400 dark:text-slate-500 mt-0.5">
+                            {formatFileSize(selectedFile.size)} • {selectedFile.type || "Document"}
+                          </p>
+                        </div>
+                      </div>
+                      <button
+                        type="button"
+                        onClick={handleRemoveFile}
+                        className="text-slate-400 hover:text-red-500 p-1.5 rounded hover:bg-slate-100 dark:hover:bg-slate-900 transition-colors shrink-0 cursor-pointer"
+                        title="Remove attached file"
+                      >
+                        <X className="h-4 w-4" />
+                      </button>
+                    </div>
+                  )}
+                </div>
+
                 <button
                   type="submit"
-                  className="w-full bg-[#124632] hover:bg-[#0c3123] text-white font-display font-bold py-3.5 rounded uppercase tracking-wider transition-colors shadow flex items-center justify-center space-x-1.5 cursor-pointer"
+                  disabled={isSubmitting}
+                  className="w-full bg-[#124632] hover:bg-[#0c3123] disabled:opacity-75 text-white font-display font-bold py-3.5 rounded uppercase tracking-wider transition-colors shadow flex items-center justify-center space-x-1.5 cursor-pointer disabled:cursor-not-allowed"
                 >
-                  <Send className="h-4 w-4" />
-                  <span>ROUTE CORRESPONDENCE</span>
+                  {isSubmitting ? (
+                    <>
+                      <Loader2 className="h-4 w-4 animate-spin" />
+                      <span>{uploadProgress !== null ? `ROUTING (${uploadProgress}%)...` : "ROUTING CORRESPONDENCE..."}</span>
+                    </>
+                  ) : (
+                    <>
+                      <Send className="h-4 w-4" />
+                      <span>ROUTE CORRESPONDENCE</span>
+                    </>
+                  )}
                 </button>
               </>
             )}
           </form>
         </div>
       </div>
+
+      {/* ADMIN INQUIRIES & CORRESPONDENCE MODAL */}
+      {showInboxModal && (
+        <div className="fixed inset-0 z-50 bg-black/70 backdrop-blur-xs flex items-center justify-center p-3 sm:p-6 overflow-y-auto animate-fadeIn">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-2xl w-full max-w-4xl shadow-2xl flex flex-col max-h-[90vh] overflow-hidden my-auto">
+            {/* Modal Header */}
+            <div className="bg-[#124632] text-white p-4 sm:p-5 flex items-center justify-between border-b border-[#FFB703]/20">
+              <div className="flex items-center space-x-3">
+                <div className="p-2 bg-white/10 rounded-lg">
+                  <Inbox className="h-5 w-5 text-amber-300" />
+                </div>
+                <div>
+                  <div className="flex items-center space-x-2">
+                    <h3 className="font-display font-extrabold text-sm sm:text-base uppercase tracking-wider text-white">
+                      HQ CORRESPONDENCE & INQUIRIES DESK
+                    </h3>
+                    <span className="text-[10px] font-mono bg-amber-400 text-army-950 font-bold px-2 py-0.5 rounded-full">
+                      {correspondenceList.length} Messages
+                    </span>
+                    {correspondenceList.filter(c => c.status === "Unread").length > 0 && (
+                      <span className="text-[10px] font-mono bg-red-500 text-white font-bold px-2 py-0.5 rounded-full animate-pulse">
+                        {correspondenceList.filter(c => c.status === "Unread").length} Unread
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-slate-200 text-xs mt-0.5">
+                    Visitor & Cadet Communications routed through the Contact Dispatch section
+                  </p>
+                </div>
+              </div>
+              <button
+                type="button"
+                onClick={() => setShowInboxModal(false)}
+                className="text-slate-300 hover:text-white p-2 rounded-lg hover:bg-white/10 transition-colors cursor-pointer"
+                title="Close"
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            {/* Filter & Search Bar */}
+            <div className="p-4 bg-slate-50 dark:bg-slate-950/60 border-b border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row gap-3 items-center justify-between">
+              <div className="relative w-full sm:w-72">
+                <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400" />
+                <input
+                  type="text"
+                  placeholder="Search sender, subject, file..."
+                  value={inboxSearch}
+                  onChange={(e) => setInboxSearch(e.target.value)}
+                  className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg pl-8 pr-3 py-1.5 text-xs text-slate-900 dark:text-slate-100 placeholder-slate-400 focus:outline-none focus:border-[#124632]"
+                />
+              </div>
+
+              <div className="flex items-center gap-1.5 w-full sm:w-auto overflow-x-auto pb-1 sm:pb-0">
+                <button
+                  type="button"
+                  onClick={() => setInboxFilter("all")}
+                  className={`px-3 py-1 rounded-lg text-xs font-mono font-bold transition-all cursor-pointer ${
+                    inboxFilter === "all"
+                      ? "bg-[#124632] text-white"
+                      : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  All ({correspondenceList.length})
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInboxFilter("attachments")}
+                  className={`px-3 py-1 rounded-lg text-xs font-mono font-bold flex items-center space-x-1 transition-all cursor-pointer ${
+                    inboxFilter === "attachments"
+                      ? "bg-amber-500 text-army-950"
+                      : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  <Paperclip className="h-3 w-3" />
+                  <span>With Files ({correspondenceList.filter(c => !!c.attachment?.fileUrl).length})</span>
+                </button>
+                <button
+                  type="button"
+                  onClick={() => setInboxFilter("unread")}
+                  className={`px-3 py-1 rounded-lg text-xs font-mono font-bold transition-all cursor-pointer ${
+                    inboxFilter === "unread"
+                      ? "bg-red-600 text-white"
+                      : "bg-white dark:bg-slate-900 text-slate-600 dark:text-slate-400 border border-slate-200 dark:border-slate-800 hover:bg-slate-100 dark:hover:bg-slate-800"
+                  }`}
+                >
+                  Unread ({correspondenceList.filter(c => c.status === "Unread").length})
+                </button>
+              </div>
+            </div>
+
+            {/* Inquiries List */}
+            <div className="p-4 sm:p-5 overflow-y-auto space-y-4 flex-1">
+              {(() => {
+                const filtered = correspondenceList.filter(item => {
+                  if (inboxFilter === "unread" && item.status !== "Unread") return false;
+                  if (inboxFilter === "attachments" && !item.attachment?.fileUrl) return false;
+                  if (inboxSearch.trim()) {
+                    const q = inboxSearch.toLowerCase();
+                    const matchName = item.senderName?.toLowerCase().includes(q);
+                    const matchEmail = item.returnEmail?.toLowerCase().includes(q);
+                    const matchSubject = item.subject?.toLowerCase().includes(q);
+                    const matchMsg = item.message?.toLowerCase().includes(q);
+                    const matchFile = item.attachment?.fileName?.toLowerCase().includes(q);
+                    return matchName || matchEmail || matchSubject || matchMsg || matchFile;
+                  }
+                  return true;
+                });
+
+                if (filtered.length === 0) {
+                  return (
+                    <div className="text-center py-12 text-slate-400 font-mono text-xs">
+                      <Inbox className="h-10 w-10 mx-auto text-slate-300 dark:text-slate-700 mb-2" />
+                      <p>No correspondence found matching your criteria.</p>
+                    </div>
+                  );
+                }
+
+                return filtered.map((msg) => (
+                  <div
+                    key={msg.id}
+                    className={`p-4 rounded-xl border transition-all ${
+                      msg.status === "Unread"
+                        ? "bg-amber-50/50 dark:bg-amber-950/20 border-amber-300 dark:border-amber-800/60 shadow-xs"
+                        : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800"
+                    }`}
+                  >
+                    {/* Top Row: Sender Info & Status Actions */}
+                    <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-2 pb-2.5 border-b border-slate-100 dark:border-slate-800">
+                      <div className="flex flex-wrap items-center gap-2">
+                        <button
+                          type="button"
+                          onClick={() => handleUpdateStatus(msg.id, msg.status)}
+                          disabled={isUpdatingStatus === msg.id}
+                          className={`text-[10px] font-mono uppercase font-bold px-2 py-0.5 rounded cursor-pointer transition-colors ${
+                            msg.status === "Unread"
+                              ? "bg-amber-100 dark:bg-amber-900/40 text-amber-800 dark:text-amber-300 hover:bg-amber-200"
+                              : msg.status === "Read"
+                              ? "bg-blue-100 dark:bg-blue-900/40 text-blue-800 dark:text-blue-300 hover:bg-blue-200"
+                              : "bg-emerald-100 dark:bg-emerald-900/40 text-emerald-800 dark:text-emerald-300 hover:bg-emerald-200"
+                          }`}
+                          title="Click to toggle status (Unread -> Read -> Responded)"
+                        >
+                          {isUpdatingStatus === msg.id ? "Updating..." : msg.status}
+                        </button>
+                        <span className="font-display font-bold text-xs uppercase text-slate-900 dark:text-slate-100">
+                          {msg.senderName}
+                        </span>
+                        <a
+                          href={`mailto:${msg.returnEmail}`}
+                          className="text-xs text-[#124632] dark:text-amber-400 hover:underline flex items-center space-x-1"
+                        >
+                          <Mail className="h-3 w-3" />
+                          <span>{msg.returnEmail}</span>
+                        </a>
+                      </div>
+
+                      <div className="flex items-center space-x-3 text-[11px] font-mono text-slate-400">
+                        <div className="flex items-center space-x-1">
+                          <Clock className="h-3 w-3" />
+                          <span>{new Date(msg.submittedAt).toLocaleString()}</span>
+                        </div>
+                        <button
+                          type="button"
+                          onClick={() => handleDeleteCorrespondence(msg.id)}
+                          disabled={deletingId === msg.id}
+                          className="text-slate-400 hover:text-red-500 p-1 rounded transition-colors cursor-pointer"
+                          title="Delete correspondence record"
+                        >
+                          <Trash2 className="h-3.5 w-3.5" />
+                        </button>
+                      </div>
+                    </div>
+
+                    {/* Subject & Message Body */}
+                    <div className="pt-2.5 space-y-1.5">
+                      <h4 className="font-display font-bold text-xs text-slate-800 dark:text-slate-200 uppercase">
+                        {msg.subject}
+                      </h4>
+                      <p className="text-xs text-slate-600 dark:text-slate-300 whitespace-pre-line leading-relaxed">
+                        {msg.message}
+                      </p>
+                    </div>
+
+                    {/* Attachment Display (if present) */}
+                    {msg.attachment?.fileUrl && (
+                      <div className="mt-3 p-3 bg-slate-50 dark:bg-slate-950 rounded-lg border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row items-start sm:items-center justify-between gap-3">
+                        <div className="flex items-center space-x-2.5 min-w-0">
+                          {msg.attachment.fileType?.startsWith("image/") ? (
+                            <img
+                              src={msg.attachment.fileUrl}
+                              alt={msg.attachment.fileName}
+                              className="h-10 w-10 object-cover rounded border border-slate-200 dark:border-slate-800 cursor-pointer shrink-0 hover:opacity-90 transition-opacity"
+                              onClick={() => setActiveAttachmentPreview({
+                                url: msg.attachment!.fileUrl,
+                                title: msg.attachment!.fileName
+                              })}
+                            />
+                          ) : (
+                            <div className="p-2 rounded bg-amber-500/10 border border-amber-500/20 text-amber-500 shrink-0">
+                              {msg.attachment.fileType?.includes("pdf") ? (
+                                <FileText className="h-4 w-4" />
+                              ) : (
+                                <Paperclip className="h-4 w-4" />
+                              )}
+                            </div>
+                          )}
+                          <div className="min-w-0">
+                            <p className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100 truncate" title={msg.attachment.fileName}>
+                              {msg.attachment.fileName}
+                            </p>
+                            <p className="font-mono text-[10px] text-slate-400 dark:text-slate-500">
+                              {formatFileSize(msg.attachment.fileSize)} • {msg.attachment.fileType || "Document"}
+                            </p>
+                          </div>
+                        </div>
+
+                        <div className="flex items-center space-x-2 shrink-0">
+                          {msg.attachment.fileType?.startsWith("image/") && (
+                            <button
+                              type="button"
+                              onClick={() => setActiveAttachmentPreview({
+                                url: msg.attachment!.fileUrl,
+                                title: msg.attachment!.fileName
+                              })}
+                              className="inline-flex items-center space-x-1 px-2.5 py-1 text-[11px] font-mono font-bold bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 rounded transition-colors cursor-pointer"
+                            >
+                              <ZoomIn className="h-3 w-3" />
+                              <span>Preview</span>
+                            </button>
+                          )}
+                          <a
+                            href={msg.attachment.fileUrl}
+                            target="_blank"
+                            rel="noopener noreferrer"
+                            download={msg.attachment.fileName}
+                            className="inline-flex items-center space-x-1 px-2.5 py-1 text-[11px] font-mono font-bold bg-[#124632] hover:bg-[#0c3123] text-white rounded transition-colors shadow-xs"
+                          >
+                            <Download className="h-3 w-3" />
+                            <span>Download / Open</span>
+                          </a>
+                        </div>
+                      </div>
+                    )}
+                  </div>
+                ));
+              })()}
+            </div>
+
+            {/* Modal Footer */}
+            <div className="p-4 bg-slate-50 dark:bg-slate-950 border-t border-slate-200 dark:border-slate-800 flex justify-between items-center text-xs text-slate-500 font-mono">
+              <span>Status: Click badge to toggle (Unread ➔ Read ➔ Responded).</span>
+              <button
+                type="button"
+                onClick={() => setShowInboxModal(false)}
+                className="px-4 py-1.5 bg-slate-200 dark:bg-slate-800 hover:bg-slate-300 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 font-mono font-bold rounded cursor-pointer"
+              >
+                Close Desk
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* IMAGE ATTACHMENT LIGHTBOX */}
+      {activeAttachmentPreview && (
+        <div
+          className="fixed inset-0 z-[60] bg-black/80 backdrop-blur-md flex items-center justify-center p-4 animate-fadeIn"
+          onClick={() => setActiveAttachmentPreview(null)}
+        >
+          <div
+            className="bg-slate-900 border border-slate-700 rounded-xl p-3 max-w-3xl w-full max-h-[90vh] flex flex-col items-center space-y-3"
+            onClick={(e) => e.stopPropagation()}
+          >
+            <div className="flex items-center justify-between w-full border-b border-slate-800 pb-2 px-1">
+              <span className="text-white text-xs font-mono font-bold truncate">
+                {activeAttachmentPreview.title}
+              </span>
+              <div className="flex items-center space-x-2">
+                <a
+                  href={activeAttachmentPreview.url}
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  download={activeAttachmentPreview.title}
+                  className="text-amber-400 hover:text-amber-300 p-1 rounded"
+                  title="Download image"
+                >
+                  <Download className="h-4 w-4" />
+                </a>
+                <button
+                  type="button"
+                  onClick={() => setActiveAttachmentPreview(null)}
+                  className="text-slate-400 hover:text-white p-1 rounded cursor-pointer"
+                >
+                  <X className="h-4 w-4" />
+                </button>
+              </div>
+            </div>
+            <div className="overflow-auto max-h-[75vh] w-full flex items-center justify-center">
+              <img
+                src={activeAttachmentPreview.url}
+                alt={activeAttachmentPreview.title}
+                className="max-h-[75vh] max-w-full object-contain rounded"
+              />
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

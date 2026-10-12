@@ -34,14 +34,34 @@ const AdminFeedbackContext = createContext<AdminFeedbackContextType | null>(null
 export function useAdminFeedback() {
   const context = useContext(AdminFeedbackContext);
   if (!context) {
-    throw new Error("useAdminFeedback must be used within an AdminFeedbackProvider");
+    return {
+      showToast: (message: string, type: ToastType = "info", title?: string) => {
+        console.log(`[AdminFeedback ${type}] ${title ? title + ": " : ""}${message}`);
+      },
+      confirmAction: (options: ConfirmOptions) => {
+        if (typeof window !== "undefined") {
+          const ok = window.confirm(`${options.title}\n\n${options.message}`);
+          if (ok) options.onConfirm();
+          else if (options.onCancel) options.onCancel();
+        } else {
+          options.onConfirm();
+        }
+      },
+      isBusy: false,
+      setIsBusy: () => {},
+    };
   }
   return context;
 }
 
 export function AdminFeedbackProvider({ children }: { children: React.ReactNode }) {
-  const [toasts, setToasts] = useState<Toast[]>([]);
-  const [confirmState, setConfirmState] = useState<{
+  const existing = useContext(AdminFeedbackContext);
+  if (existing) {
+    return <>{children}</>;
+  }
+
+  const [toasts, setToasts] = React.useState<Toast[]>([]);
+  const [confirmState, setConfirmState] = React.useState<{
     isOpen: boolean;
     options: ConfirmOptions | null;
     isLoading: boolean;
@@ -50,9 +70,9 @@ export function AdminFeedbackProvider({ children }: { children: React.ReactNode 
     options: null,
     isLoading: false
   });
-  const [isBusy, setIsBusy] = useState(false);
+  const [isBusy, setIsBusy] = React.useState(false);
 
-  const showToast = useCallback(
+  const showToast = React.useCallback(
     (message: string, type: ToastType = "success", title?: string, duration: number = 4500) => {
       const id = `tst_${Date.now()}_${Math.random().toString(36).substring(2, 7)}`;
       setToasts((prev) => [...prev, { id, message, type, title, duration }]);

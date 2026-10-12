@@ -111,21 +111,31 @@ function AdminDashboardContent({
     venue: "",
     registrationDeadline: "",
     maxParticipants: "50",
+    isUnlimited: false,
+    isPastEvent: false,
+    requiresRegistration: false,
+    imageUrl: "",
     registrationFee: "0",
     eligibilityRequirements: "Active Cadets Only",
   });
 
   const handleStartEditEvent = (evt: PlatoonEvent) => {
     setEditingEventId(evt.id);
+    const isUnlim = evt.isUnlimited ?? (!evt.maxParticipants || evt.maxParticipants <= 0);
+    const isPast = evt.isPastEvent ?? (Boolean(evt.date) && new Date(evt.date) < new Date());
     setEventForm({
       name: evt.name,
       description: evt.description,
       eventType: evt.eventType,
       date: evt.date,
-      time: evt.time,
+      time: evt.time || "",
       venue: evt.venue,
       registrationDeadline: evt.registrationDeadline || "",
-      maxParticipants: String(evt.maxParticipants || 50),
+      maxParticipants: isUnlim ? "" : String(evt.maxParticipants || 50),
+      isUnlimited: isUnlim,
+      isPastEvent: isPast,
+      requiresRegistration: Boolean(evt.requiresRegistration),
+      imageUrl: evt.imageUrl || "",
       registrationFee: String(evt.registrationFee || 0),
       eligibilityRequirements: evt.eligibilityRequirements || "Active Cadets Only",
     });
@@ -138,10 +148,26 @@ function AdminDashboardContent({
     setIsBusy(true);
 
     try {
+      const isPast = Boolean(eventForm.isPastEvent) || (Boolean(eventForm.date) && new Date(eventForm.date) < new Date());
+      const isUnlim = Boolean(eventForm.isUnlimited) || !eventForm.maxParticipants || Number(eventForm.maxParticipants) <= 0;
+      const maxCount = isUnlim ? 0 : Number(eventForm.maxParticipants);
+      const reqReg = !isPast && Boolean(eventForm.requiresRegistration);
+
       const eventPayload = {
-        ...eventForm,
-        maxParticipants: Number(eventForm.maxParticipants),
-        registrationFee: Number(eventForm.registrationFee),
+        name: eventForm.name.trim(),
+        description: eventForm.description.trim(),
+        eventType: eventForm.eventType,
+        date: eventForm.date,
+        time: eventForm.time ? eventForm.time.trim() : (isPast ? "Day-long" : "08:00 AM"),
+        venue: eventForm.venue.trim(),
+        registrationDeadline: reqReg ? (eventForm.registrationDeadline || "") : "",
+        maxParticipants: maxCount,
+        isUnlimited: isUnlim,
+        isPastEvent: isPast,
+        requiresRegistration: reqReg,
+        imageUrl: eventForm.imageUrl || "",
+        registrationFee: reqReg ? Number(eventForm.registrationFee || 0) : 0,
+        eligibilityRequirements: eventForm.eligibilityRequirements || "Active Cadets Only",
       };
 
       if (editingEventId) {
@@ -157,7 +183,7 @@ function AdminDashboardContent({
         showToast(
           `Operation "${eventForm.name}" has been registered in the schedule.`,
           "success",
-          "OPERATION SCHEDULED"
+          isPast ? "HISTORICAL ARCHIVE SAVED" : "OPERATION SCHEDULED"
         );
       }
 
@@ -171,6 +197,10 @@ function AdminDashboardContent({
         venue: "",
         registrationDeadline: "",
         maxParticipants: "50",
+        isUnlimited: false,
+        isPastEvent: false,
+        requiresRegistration: false,
+        imageUrl: "",
         registrationFee: "0",
         eligibilityRequirements: "Active Cadets Only",
       });

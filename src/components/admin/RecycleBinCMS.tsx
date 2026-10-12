@@ -81,7 +81,11 @@ export default function RecycleBinCMS({ onRefresh }: RecycleBinCMSProps) {
         if (typeof obj === "object") visited.add(obj);
 
         if (typeof obj === "string") {
-          if (obj.includes("firebasestorage.googleapis.com")) {
+          if (
+            obj.includes("firebasestorage.googleapis.com") ||
+            obj.includes("drive.google.com") ||
+            obj.includes("googleusercontent.com/d/")
+          ) {
             urls.push(obj);
           }
         } else if (Array.isArray(obj)) {
@@ -90,7 +94,11 @@ export default function RecycleBinCMS({ onRefresh }: RecycleBinCMSProps) {
           }
         } else if (typeof obj === "object") {
           for (const key of Object.keys(obj)) {
-            findUrls(obj[key], visited);
+            if (key === "driveFileId" && typeof obj[key] === "string" && obj[key].trim()) {
+              urls.push(obj[key].trim());
+            } else {
+              findUrls(obj[key], visited);
+            }
           }
         }
       };

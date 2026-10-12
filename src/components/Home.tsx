@@ -37,6 +37,7 @@ import SEO from "./SEO";
 import { useDebounce } from "../utils/useDebounce";
 import { PLATOON_ORGANIZATION_SCHEMA, WEBSITE_SCHEMA, generateEventSchema } from "../utils/seoSchemas";
 import { getSingleDocument, setSingleDocument, softDeleteRecord, createDocument, generateId, subscribeToCollection } from "../firebaseService";
+import { generatePlatoonBiography } from "../utils/biographyGenerator";
 
 function parseMarkdown(text: string) {
   if (!text) return "";
@@ -181,30 +182,51 @@ const Home = React.memo(function Home({
 
   const isAdmin = currentUser?.role === UserRole.ADMIN || currentUser?.role === UserRole.SUPER_ADMIN;
 
+  // Only pinned notices will be visible on home as requested
+  const pinnedNotices = React.useMemo(() => {
+    return notices.filter((n) => n.pinned);
+  }, [notices]);
+
   const coreValues = [
     {
       title: "DISCIPLINE",
       desc: "Strict adherence to military order, command structure, and personal integrity.",
-      color: "border-emerald-600 bg-emerald-50/50 dark:bg-emerald-950/20 text-emerald-800 dark:text-emerald-400",
-      icon: <ShieldAlert className="h-6 w-6 text-emerald-700 dark:text-emerald-500" />,
+      cardClass: "border border-emerald-500/35 ring-1 ring-emerald-500/25 shadow-xl shadow-emerald-500/10 hover:shadow-emerald-500/25 hover:border-emerald-400 hover:ring-emerald-500/40 bg-gradient-to-b from-emerald-500/[0.08] via-slate-900/95 to-slate-950 dark:from-emerald-950/40 dark:via-slate-900 dark:to-slate-950",
+      ambientHalo: "bg-emerald-500/20",
+      topLine: "from-emerald-500 to-teal-400",
+      iconBox: "bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 shadow-sm shadow-emerald-500/20",
+      badgeClass: "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30",
+      icon: <ShieldAlert className="h-4.5 w-4.5 text-emerald-400" />,
     },
     {
       title: "LEADERSHIP",
       desc: "Empowering young cadets to lead from the front in crisis and peace alike.",
-      color: "border-amber-600 bg-amber-50/50 dark:bg-amber-950/20 text-amber-800 dark:text-amber-400",
-      icon: <TrendingUp className="h-6 w-6 text-amber-700 dark:text-amber-500" />,
+      cardClass: "border border-amber-500/35 ring-1 ring-amber-500/25 shadow-xl shadow-amber-500/10 hover:shadow-amber-500/25 hover:border-amber-400 hover:ring-amber-500/40 bg-gradient-to-b from-amber-500/[0.08] via-slate-900/95 to-slate-950 dark:from-amber-950/40 dark:via-slate-900 dark:to-slate-950",
+      ambientHalo: "bg-amber-500/20",
+      topLine: "from-amber-500 to-yellow-400",
+      iconBox: "bg-amber-500/15 border border-amber-500/30 text-amber-400 shadow-sm shadow-amber-500/20",
+      badgeClass: "bg-amber-500/15 text-amber-400 border border-amber-500/30",
+      icon: <TrendingUp className="h-4.5 w-4.5 text-amber-400" />,
     },
     {
       title: "PATRIOTISM",
       desc: "Unwavering commitment and love for the sovereignty and people of Bangladesh.",
-      color: "border-red-600 bg-red-50/50 dark:bg-red-950/20 text-red-800 dark:text-red-400",
-      icon: <Star className="h-6 w-6 text-red-700 dark:text-red-500" />,
+      cardClass: "border border-red-500/35 ring-1 ring-red-500/25 shadow-xl shadow-red-500/10 hover:shadow-red-500/25 hover:border-red-400 hover:ring-red-500/40 bg-gradient-to-b from-red-500/[0.08] via-slate-900/95 to-slate-950 dark:from-red-950/40 dark:via-slate-900 dark:to-slate-950",
+      ambientHalo: "bg-red-500/20",
+      topLine: "from-red-500 to-rose-400",
+      iconBox: "bg-red-500/15 border border-red-500/30 text-red-400 shadow-sm shadow-red-500/20",
+      badgeClass: "bg-red-500/15 text-red-400 border border-red-500/30",
+      icon: <Star className="h-4.5 w-4.5 text-red-400" />,
     },
     {
       title: "SERVICE",
       desc: "Selfless voluntary contribution to the society during emergencies, camps and floods.",
-      color: "border-blue-600 bg-blue-50/50 dark:bg-blue-950/20 text-blue-800 dark:text-blue-400",
-      icon: <Compass className="h-6 w-6 text-blue-700 dark:text-blue-500" />,
+      cardClass: "border border-sky-500/35 ring-1 ring-sky-500/25 shadow-xl shadow-sky-500/10 hover:shadow-sky-500/25 hover:border-sky-400 hover:ring-sky-500/40 bg-gradient-to-b from-sky-500/[0.08] via-slate-900/95 to-slate-950 dark:from-sky-950/40 dark:via-slate-900 dark:to-slate-950",
+      ambientHalo: "bg-sky-500/20",
+      topLine: "from-sky-500 to-cyan-400",
+      iconBox: "bg-sky-500/15 border border-sky-500/30 text-sky-400 shadow-sm shadow-sky-500/20",
+      badgeClass: "bg-sky-500/15 text-sky-400 border border-sky-500/30",
+      icon: <Compass className="h-4.5 w-4.5 text-sky-400" />,
     },
   ];
 
@@ -496,9 +518,38 @@ const Home = React.memo(function Home({
         m.status.toLowerCase().includes(term)
     );
 
+    const getRankWeight = (rank: string, status?: string): number => {
+      const r = (rank || "").toLowerCase();
+      const s = (status || "").toLowerCase();
+      if (r.includes("platoon under officer") || r.includes("puo") || s.includes("platoon_officer")) return 1;
+      if (r.includes("cadet under officer") || r.includes("cuo")) return 2;
+      if (r.includes("sergeant") || r.includes("sgt")) return 3;
+      if (r.includes("lance corporal") || r.includes("l/cpl") || r.includes("lcpl")) return 5;
+      if (r.includes("corporal") || r.includes("cpl")) return 4;
+      if (r.includes("recruit")) return 7;
+      if (r.includes("cadet")) return 6;
+      return 8;
+    };
+
+    const compareCadetNumbers = (idAStr?: string, idBStr?: string): number => {
+      const idA = (idAStr || "").trim();
+      const idB = (idBStr || "").trim();
+      if (!idA && !idB) return 0;
+      if (!idA) return 1;
+      if (!idB) return -1;
+      return idA.localeCompare(idB, undefined, { numeric: true, sensitivity: "base" });
+    };
+
     const activeCadets = matchingMembers.filter(
       (m) => m.status !== MemberStatus.ALUMNI && m.status !== "Alumni"
-    );
+    ).sort((a, b) => {
+      const rankA = getRankWeight(a.rank, a.status);
+      const rankB = getRankWeight(b.rank, b.status);
+      if (rankA !== rankB) return rankA - rankB;
+      const numCompare = compareCadetNumbers(a.id, b.id);
+      if (numCompare !== 0) return numCompare;
+      return a.fullName.localeCompare(b.fullName);
+    });
     const alumni = matchingMembers.filter(
       (m) => m.status === MemberStatus.ALUMNI || m.status === "Alumni"
     );
@@ -1050,9 +1101,12 @@ const Home = React.memo(function Home({
 
                     {results.activeCadets.length > 0 && (
                       <div className="space-y-1.5">
-                        <div className="font-mono text-[10px] text-amber-400 font-bold uppercase flex items-center justify-between">
-                          <span>[Active Cadets]</span>
-                          <span className="text-[9px] text-slate-400">({results.activeCadets.length})</span>
+                        <div className="font-mono text-[10px] font-bold uppercase flex items-center justify-between pb-1 border-b border-emerald-500/25">
+                          <span className="inline-flex items-center space-x-1.5 text-emerald-400 tracking-wider">
+                            <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 animate-pulse inline-block"></span>
+                            <span>Active Cadets</span>
+                          </span>
+                          <span className="text-[9px] text-emerald-400/80 font-mono">({results.activeCadets.length})</span>
                         </div>
                         {results.activeCadets.map((m, idx) => {
                           const flatIdx = idx;
@@ -1107,8 +1161,9 @@ const Home = React.memo(function Home({
                                   )}
                                 </div>
                               </div>
-                              <span className="font-mono text-[9px] bg-army-800/80 text-amber-400 border border-amber-500/40 px-2 py-0.5 rounded font-bold uppercase ml-2 flex-shrink-0">
-                                {m.rank === BNCCRank.PLATOON_UNDER_OFFICER || m.status === MemberStatus.PLATOON_OFFICER ? "Faculty PUO" : "Active Cadet"}
+                              <span className="font-mono text-[9px] bg-emerald-950/80 text-emerald-300 border border-emerald-500/40 px-2.5 py-0.5 rounded-full font-bold uppercase ml-2 flex-shrink-0 tracking-wider shadow-sm flex items-center space-x-1">
+                                <span className="w-1.5 h-1.5 rounded-full bg-emerald-400 shrink-0"></span>
+                                <span>{m.rank === BNCCRank.PLATOON_UNDER_OFFICER || m.status === MemberStatus.PLATOON_OFFICER ? "Faculty PUO" : "Active Cadet"}</span>
                               </span>
                             </div>
                           );
@@ -1117,10 +1172,13 @@ const Home = React.memo(function Home({
                     )}
 
                     {results.alumni.length > 0 && (
-                      <div className="space-y-1.5">
-                        <div className="font-mono text-[10px] text-amber-400 font-bold uppercase flex items-center justify-between">
-                          <span>[Alumni]</span>
-                          <span className="text-[9px] text-slate-400">({results.alumni.length})</span>
+                      <div className="space-y-1.5 pt-1">
+                        <div className="font-mono text-[10px] font-bold uppercase flex items-center justify-between pb-1 border-b border-slate-700/60">
+                          <span className="inline-flex items-center space-x-1.5 text-slate-400 tracking-wider">
+                            <span className="w-1.5 h-1.5 rounded-full bg-slate-400 inline-block"></span>
+                            <span>Alumni</span>
+                          </span>
+                          <span className="text-[9px] text-slate-400 font-mono">({results.alumni.length})</span>
                         </div>
                         {results.alumni.map((m, idx) => {
                           const flatIdx = results.activeCadets.length + idx;
@@ -1323,123 +1381,293 @@ const Home = React.memo(function Home({
       </section>
 
       {/* 3. Core Values & Mission statement */}
-      <section className="w-full mx-auto space-y-8">
+      <section className="w-full mx-auto space-y-6">
         <div className="text-center max-w-2xl mx-auto">
-          <Award className="h-8 w-8 text-army-800 dark:text-amber-500 mx-auto mb-2" />
+          <Award className="h-5 w-5 text-army-800 dark:text-amber-500 mx-auto mb-1.5" />
           <h2 className="text-2xl md:text-3xl font-display font-extrabold text-army-950 dark:text-white uppercase tracking-tight">
             CORE COMMAND MODULES
           </h2>
-          <p className="text-slate-500 text-xs md:text-sm mt-2">
-            The foundation pillars of the Bangladesh National Cadet Corps training standard.
-          </p>
         </div>
 
-        <div className="grid md:grid-cols-4 gap-6">
+        <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch">
           {coreValues.map((val) => (
             <div
               key={val.title}
-              className={`border-t-4 rounded-xl p-6 shadow-sm bg-white dark:bg-slate-900 transition-all hover:shadow-md ${val.color}`}
+              className={`group relative rounded-2xl p-5 transition-all duration-300 hover:-translate-y-1 overflow-hidden h-full flex flex-col justify-between cursor-default ${val.cardClass}`}
             >
-              <div className="mb-4">{val.icon}</div>
-              <h4 className="font-display font-black text-slate-900 dark:text-white text-base tracking-wide uppercase">
-                {val.title}
-              </h4>
-              <p className="text-slate-600 dark:text-slate-400 text-xs mt-2.5 leading-relaxed font-light">
-                {val.desc}
-              </p>
+              {/* Corner ambient radial glow */}
+              <div className={`absolute -top-10 -right-10 w-36 h-36 rounded-full blur-2xl pointer-events-none opacity-40 group-hover:opacity-70 transition-opacity duration-500 ${val.ambientHalo}`} />
+              
+              {/* Top ambient accent gradient line */}
+              <div className={`absolute top-0 inset-x-0 h-1 bg-gradient-to-r ${val.topLine}`} />
+
+              <div>
+                <div className={`mb-3 w-9 h-9 rounded-lg flex items-center justify-center transition-transform group-hover:scale-105 duration-300 ${val.iconBox}`}>
+                  {val.icon}
+                </div>
+                <h4 className="font-display font-black text-slate-900 dark:text-white text-base tracking-wide uppercase flex items-center justify-between">
+                  <span>{val.title}</span>
+                  <span className={`text-[8.5px] font-mono px-2 py-0.5 rounded uppercase font-bold tracking-wider ${val.badgeClass}`}>
+                    PILLAR
+                  </span>
+                </h4>
+                <p className="text-slate-600 dark:text-slate-350 text-xs mt-2 leading-relaxed font-light">
+                  {val.desc}
+                </p>
+              </div>
             </div>
           ))}
         </div>
       </section>
 
       {/* 4. Notices & Drills Combined Section */}
-      <section className="w-full mx-auto grid lg:grid-cols-5 gap-8">
-        <div className="lg:col-span-3 space-y-6">
-          <div className="flex items-center space-x-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-            <Bell className="h-5 w-5 text-army-800 dark:text-amber-500" />
-            <h2 className="text-lg font-display font-bold text-army-950 dark:text-white uppercase">
-              SECURE COMMAND TRANSMISSIONS
-            </h2>
+      <section className="w-full mx-auto grid lg:grid-cols-2 gap-8 items-stretch">
+        {/* Left Column: Notice Transmissions Panel */}
+        <div className="group relative rounded-2xl border border-amber-500/35 ring-1 ring-amber-500/20 bg-gradient-to-br from-amber-500/[0.08] via-slate-900/95 to-slate-950 dark:from-amber-950/40 dark:via-slate-900/98 dark:to-slate-950 shadow-2xl shadow-black/40 overflow-hidden flex flex-col justify-between transition-all duration-300 hover:border-amber-400/50 hover:shadow-amber-500/10">
+          {/* Ambient radial glow halos */}
+          <div className="absolute -top-16 -right-16 w-56 h-56 bg-amber-500/15 rounded-full blur-3xl pointer-events-none group-hover:bg-amber-500/25 transition-all duration-500" />
+          <div className="absolute -bottom-16 -left-16 w-56 h-56 bg-amber-600/10 rounded-full blur-3xl pointer-events-none" />
+
+          {/* Panel Header */}
+          <div className="relative z-10 flex items-center justify-between border-b border-slate-800/80 bg-slate-950/70 backdrop-blur-md px-5 sm:px-6 py-3.5 shrink-0">
+            <div className="flex items-center space-x-2.5">
+              <div className="relative">
+                <Bell className="h-5 w-5 text-amber-500" />
+                {pinnedNotices.length > 0 && (
+                  <span className="absolute -top-0.5 -right-0.5 flex h-2 w-2">
+                    <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                    <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
+                  </span>
+                )}
+              </div>
+              <h2 className="text-base sm:text-lg font-display font-bold text-white uppercase tracking-wide">
+                SECURE COMMAND TRANSMISSIONS
+              </h2>
+            </div>
+            {pinnedNotices.length > 0 && (
+              <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                {pinnedNotices.length} {pinnedNotices.length === 1 ? "Pinned Notice" : "Pinned Notices"}
+              </span>
+            )}
           </div>
 
-          <div className="space-y-4">
-            {notices.length === 0 ? (
-              <p className="text-slate-500 italic text-sm">No transmissions logged in archives.</p>
+          {/* Panel Body */}
+          <div className="relative z-10 flex-1 p-5 sm:p-6 space-y-4 max-h-[460px] overflow-y-auto scrollbar-thin scrollbar-thumb-slate-700/60 hover:scrollbar-thumb-amber-500/50">
+            {pinnedNotices.length === 0 ? (
+              <div className="py-8 px-4 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 text-slate-500 italic text-xs text-center space-y-2">
+                <Bell className="h-7 w-7 text-slate-700 mb-1 stroke-1" />
+                <span>No pinned directives currently on active dispatch.</span>
+                <button
+                  onClick={() => onChangeTab("notices")}
+                  className="text-amber-400 hover:text-amber-300 font-mono text-[11px] font-bold underline cursor-pointer"
+                >
+                  Browse all {notices.length} notices on Notice Board &rarr;
+                </button>
+              </div>
             ) : (
-              notices.map((notice) => (
+              pinnedNotices.map((notice) => (
                 <div
                   key={notice.id}
                   id={notice.id}
-                  className={`bg-white dark:bg-slate-900 p-5 rounded-lg border shadow-sm relative ${
-                    notice.pinned
-                      ? "border-amber-500 dark:border-amber-500/50 bg-amber-50/20 dark:bg-amber-950/10"
-                      : "border-slate-200 dark:border-slate-800"
-                  }`}
+                  className="group/card relative p-5 rounded-xl border border-amber-500/40 bg-gradient-to-br from-amber-500/[0.12] via-slate-900/90 to-slate-950 ring-1 ring-amber-500/20 shadow-lg shadow-amber-950/40 hover:border-amber-400 transition-all duration-300 overflow-hidden flex flex-col justify-between"
                 >
-                  {notice.pinned && (
-                    <span className="absolute top-4 right-4 bg-amber-500 text-army-950 font-mono text-[8px] font-black uppercase tracking-wider px-2 py-0.5 rounded">
-                      ★ IMMEDIATE TASKING
-                    </span>
-                  )}
-                  <div className="flex items-center space-x-2 text-[10px] font-mono text-slate-400">
-                    <span>{notice.date}</span>
-                    <span>•</span>
-                    <span className="text-amber-600 dark:text-amber-400 uppercase font-black">
-                      [{notice.category}]
-                    </span>
+                  <div className="space-y-2.5">
+                    <div className="flex items-center justify-between gap-2 flex-wrap">
+                      <div className="flex items-center space-x-2 text-[10px] font-mono">
+                        <span className="relative flex h-2 w-2 mr-0.5">
+                          <span className="animate-ping absolute inline-flex h-full w-full rounded-full bg-amber-400 opacity-75"></span>
+                          <span className="relative inline-flex rounded-full h-2 w-2 bg-amber-500"></span>
+                        </span>
+                        <span className="text-slate-400 font-medium">{notice.date}</span>
+                        <span className="text-slate-600">•</span>
+                        <span className="text-amber-400 uppercase font-bold tracking-wide">
+                          [{notice.category}]
+                        </span>
+                      </div>
+
+                      <span className="bg-gradient-to-r from-amber-500 to-amber-600 text-army-950 font-mono text-[8.5px] font-black uppercase tracking-wider px-2 py-0.5 rounded shadow-sm flex items-center space-x-1">
+                        <span>★ IMMEDIATE TASKING</span>
+                      </span>
+                    </div>
+
+                    <h4 className="font-display font-extrabold text-white text-sm sm:text-base tracking-tight group-hover/card:text-amber-400 transition-colors">
+                      {notice.title}
+                    </h4>
+                    <p className="text-slate-300 text-xs sm:text-sm leading-relaxed font-light">
+                      {notice.content}
+                    </p>
                   </div>
-                  <h4 className="font-display font-extrabold text-slate-900 dark:text-white text-sm mt-2.5">
-                    {notice.title}
-                  </h4>
-                  <p className="text-slate-600 dark:text-slate-400 text-xs mt-2 leading-relaxed font-light">
-                    {notice.content}
-                  </p>
+
+                  <div className="mt-4 pt-3 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono text-slate-400">
+                    <span className="flex items-center space-x-1.5 text-amber-400 font-bold">
+                      <span className="w-1.5 h-1.5 rounded-full bg-amber-500 inline-block animate-pulse"></span>
+                      <span>DIRECTIVE DISPATCH</span>
+                    </span>
+                    <button
+                      onClick={() => onChangeTab("notices")}
+                      className="text-amber-400 hover:text-amber-300 font-bold flex items-center space-x-1 cursor-pointer transition-colors"
+                    >
+                      <span>Read Full Notice</span>
+                      <ChevronRight className="h-3.5 w-3.5" />
+                    </button>
+                  </div>
                 </div>
               ))
             )}
           </div>
+
+          {/* Panel Footer */}
+          <div className="relative z-10 border-t border-slate-800/80 bg-slate-950/70 px-5 sm:px-6 py-3 flex items-center justify-between text-[11px] font-mono text-slate-400 shrink-0">
+            <span className="flex items-center space-x-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-emerald-400 animate-pulse"></span>
+              <span className="text-slate-400 uppercase">TRANSMISSION FEED ONLINE</span>
+            </span>
+            <button
+              onClick={() => onChangeTab("notices")}
+              className="text-amber-400 hover:text-amber-300 font-bold flex items-center space-x-1 cursor-pointer transition-colors"
+            >
+              <span>View Notice Board</span>
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </div>
 
-        <div className="lg:col-span-2 space-y-6">
-          <div className="flex items-center space-x-2 border-b border-slate-200 dark:border-slate-800 pb-3">
-            <Calendar className="h-5 w-5 text-army-800 dark:text-amber-500" />
-            <h2 className="text-lg font-display font-bold text-army-950 dark:text-white uppercase">UPCOMING DRILLS & EVENTS</h2>
+        {/* Right Column: Events & Drills Panel */}
+        <div className="group relative rounded-2xl border border-amber-500/35 ring-1 ring-amber-500/20 bg-gradient-to-br from-amber-500/[0.08] via-slate-900/95 to-slate-950 dark:from-amber-950/40 dark:via-slate-900/98 dark:to-slate-950 shadow-2xl shadow-black/40 overflow-hidden flex flex-col justify-between transition-all duration-300 hover:border-amber-400/50 hover:shadow-amber-500/10">
+          {/* Ambient radial glow halos */}
+          <div className="absolute -top-16 -right-16 w-56 h-56 bg-amber-500/15 rounded-full blur-3xl pointer-events-none group-hover:bg-amber-500/25 transition-all duration-500" />
+          <div className="absolute -bottom-16 -left-16 w-56 h-56 bg-sky-500/15 rounded-full blur-3xl pointer-events-none" />
+
+          {/* Panel Header */}
+          <div className="relative z-10 flex items-center justify-between border-b border-slate-800/80 bg-slate-950/70 backdrop-blur-md px-5 sm:px-6 py-3.5 shrink-0">
+            <div className="flex items-center space-x-2.5">
+              <Calendar className="h-5 w-5 text-amber-500" />
+              <h2 className="text-base sm:text-lg font-display font-bold text-white uppercase tracking-wide">
+                UPCOMING DRILLS & EVENTS
+              </h2>
+            </div>
+            {upcomingEvents.length > 0 && (
+              <span className="text-[10px] font-mono font-bold uppercase tracking-wider px-2.5 py-1 rounded-full bg-amber-500/15 text-amber-400 border border-amber-500/30">
+                {upcomingEvents.length} {upcomingEvents.length === 1 ? "Event" : "Events"}
+              </span>
+            )}
           </div>
 
-          <div className="space-y-4">
+          {/* Panel Body */}
+          <div className="relative z-10 flex-1 p-5 sm:p-6 space-y-4 max-h-[460px] overflow-y-auto scrollbar-thin scrollbar-thumb-slate-700/60 hover:scrollbar-thumb-amber-500/50">
             {upcomingEvents.length === 0 ? (
-              <p className="text-slate-500 italic text-sm">No platoon events scheduled.</p>
+              <div className="py-8 px-4 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 text-slate-500 italic text-xs text-center space-y-1">
+                <Calendar className="h-7 w-7 text-slate-700 mb-1 stroke-1" />
+                <span>No platoon events scheduled.</span>
+              </div>
             ) : (
               upcomingEvents.slice(0, 3).map((event) => (
                 <div
                   key={event.id}
-                  className="bg-white dark:bg-slate-900 p-4 rounded-lg border border-slate-200 dark:border-slate-800 shadow-inner flex flex-col justify-between"
+                  className="group/card relative rounded-xl border border-slate-800/90 hover:border-amber-500/40 bg-slate-900/90 shadow-md shadow-black/30 overflow-hidden flex flex-col justify-between transition-all duration-300"
                 >
-                  <div>
-                    <div className="flex justify-between items-start">
-                      <span className="text-[9px] bg-amber-100 dark:bg-slate-800 text-amber-800 dark:text-amber-400 px-1.5 py-0.5 rounded font-mono font-bold uppercase">
-                        {event.eventType}
-                      </span>
-                      <span className="text-[10px] text-slate-400 font-mono">{event.date}</span>
+                  {/* Event Display Image Banner */}
+                  {event.imageUrl && (
+                    <div className="h-32 w-full bg-slate-950 relative overflow-hidden border-b border-slate-800 shrink-0">
+                      <img
+                        src={event.imageUrl}
+                        alt={event.name}
+                        loading="lazy"
+                        decoding="async"
+                        className="w-full h-full object-cover transition-transform hover:scale-105 duration-300"
+                        onError={(e) => {
+                          (e.target as HTMLElement).parentElement!.style.display = 'none';
+                        }}
+                      />
+                      <div className="absolute top-2 left-2 flex items-center space-x-1.5">
+                        <span className="text-[9px] bg-slate-950/80 backdrop-blur-sm text-amber-400 border border-amber-500/30 px-2 py-0.5 rounded font-mono font-bold uppercase">
+                          {event.eventType}
+                        </span>
+                      </div>
+                      <div className="absolute bottom-2 right-2">
+                        {event.requiresRegistration ? (
+                          <span className="text-[9px] bg-amber-500 text-slate-950 font-mono font-black px-2 py-0.5 rounded shadow">
+                            {event.registrationFee && event.registrationFee > 0 ? `${event.registrationFee}৳ FEE` : "FREE RSVP"}
+                          </span>
+                        ) : (
+                          <span className="text-[9px] bg-emerald-600 text-white font-mono font-bold px-2 py-0.5 rounded shadow">
+                            NOTICE STYLE
+                          </span>
+                        )}
+                      </div>
                     </div>
-                    <h4 className="font-display font-bold text-slate-900 dark:text-white text-sm mt-2">{event.name}</h4>
-                    <p className="text-slate-500 dark:text-slate-400 text-[11px] mt-1 line-clamp-2 font-light">{event.description}</p>
-                    <div className="flex items-center text-[10px] text-slate-500 dark:text-slate-400 mt-2 space-x-1.5 font-mono">
-                      <MapPin className="h-3 w-3 text-slate-400" />
-                      <span>{event.venue}</span>
+                  )}
+
+                  <div className="p-4 sm:p-5 flex-1 flex flex-col justify-between space-y-3">
+                    <div>
+                      {!event.imageUrl && (
+                        <div className="flex justify-between items-start mb-2.5">
+                          <span className="text-[9px] bg-slate-800 text-amber-400 px-2 py-0.5 rounded font-mono font-bold uppercase border border-slate-700">
+                            {event.eventType}
+                          </span>
+                          {event.requiresRegistration ? (
+                            <span className="text-[9px] font-mono font-bold text-amber-400 border border-amber-500/30 bg-amber-500/10 px-2 py-0.5 rounded">
+                              RSVP • {event.registrationFee && event.registrationFee > 0 ? `${event.registrationFee}৳` : "FREE"}
+                            </span>
+                          ) : (
+                            <span className="text-[9px] font-mono font-bold text-emerald-400 border border-emerald-500/30 bg-emerald-500/10 px-2 py-0.5 rounded">
+                              NOTICE STYLE • OPEN
+                            </span>
+                          )}
+                        </div>
+                      )}
+
+                      <div className="flex items-center justify-between text-[10px] text-slate-400 font-mono mb-1.5">
+                        <span>{event.date}</span>
+                        {event.time && <span>{event.time}</span>}
+                      </div>
+
+                      <h4 className="font-display font-bold text-white text-sm sm:text-base leading-tight group-hover/card:text-amber-400 transition-colors">
+                        {event.name}
+                      </h4>
+                      <p className="text-slate-400 text-xs mt-1.5 line-clamp-2 font-light leading-relaxed">
+                        {event.description}
+                      </p>
+                      
+                      <div className="flex items-center text-[10px] text-slate-400 mt-2 space-x-1.5 font-mono">
+                        <MapPin className="h-3.5 w-3.5 text-slate-500 shrink-0" />
+                        <span className="truncate">{event.venue}</span>
+                      </div>
+                    </div>
+
+                    <div className="pt-3 border-t border-slate-800/80 flex items-center justify-between text-[10px] font-mono">
+                      <span className="text-slate-400">
+                        {event.requiresRegistration
+                          ? (event.isUnlimited ? "Capacity: Open" : (event.maxParticipants ? `Limit: ${event.maxParticipants}` : "RSVP Required"))
+                          : "Direct muster • No fee"}
+                      </span>
+                      <button
+                        onClick={() => onChangeTab("events")}
+                        className="flex items-center space-x-1 text-xs text-amber-400 font-bold hover:text-amber-300 transition-colors cursor-pointer"
+                      >
+                        <span>{event.requiresRegistration ? "Register to Join" : "View Event Notice"}</span>
+                        <ChevronRight className="h-3.5 w-3.5" />
+                      </button>
                     </div>
                   </div>
-
-                  <button
-                    onClick={() => onChangeTab("events")}
-                    className="mt-3.5 flex items-center justify-center space-x-1 text-xs text-army-700 dark:text-amber-400 font-bold hover:text-amber-600 dark:hover:text-amber-300 transition-colors self-end cursor-pointer"
-                  >
-                    <span>Register to Join</span>
-                    <ChevronRight className="h-3.5 w-3.5" />
-                  </button>
                 </div>
               ))
             )}
+          </div>
+
+          {/* Panel Footer */}
+          <div className="relative z-10 border-t border-slate-800/80 bg-slate-950/70 px-5 sm:px-6 py-3 flex items-center justify-between text-[11px] font-mono text-slate-400 shrink-0">
+            <span className="flex items-center space-x-1.5">
+              <span className="h-1.5 w-1.5 rounded-full bg-amber-400 animate-pulse"></span>
+              <span className="text-slate-400 uppercase">OPERATIONAL CALENDAR ACTIVE</span>
+            </span>
+            <button
+              onClick={() => onChangeTab("events")}
+              className="text-amber-400 hover:text-amber-300 font-bold flex items-center space-x-1 cursor-pointer transition-colors"
+            >
+              <span>View All Events</span>
+              <ChevronRight className="h-3.5 w-3.5" />
+            </button>
           </div>
         </div>
       </section>
@@ -1486,7 +1714,7 @@ const Home = React.memo(function Home({
                   <div className="relative bg-army-950 p-4 rounded border-l-4 border-amber-500">
                     <Quote className="absolute top-2 right-2 h-4 w-4 text-army-800 opacity-30" />
                     <p className="text-[11px] font-sans italic text-army-200 leading-relaxed line-clamp-3 font-light">
-                      {alum.biography}
+                      {generatePlatoonBiography({ member: alum })}
                     </p>
                   </div>
                 </div>

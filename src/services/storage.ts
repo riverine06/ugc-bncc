@@ -1,16 +1,27 @@
-import { uploadFileToStorage, deleteFileFromStorage } from "../firebase";
+import {
+  storageService as driveStorageService,
+  uploadFile,
+  uploadFileWithMetadata,
+  deleteFile,
+  replaceFile,
+  getFileUrl,
+  getFileMetadata,
+  listFiles,
+  extractDriveFileId,
+  DriveFileMetadata,
+} from "./storageService";
 
-export const storageService = {
-  uploadFile: async (
-    file: File | Blob,
-    folder: string,
-    filename?: string,
-    onProgress?: (progress: number) => void
-  ): Promise<string> => {
-    return uploadFileToStorage(file, folder, filename, onProgress);
-  },
-
-  deleteFile: async (url: string): Promise<void> => {
-    return deleteFileFromStorage(url);
-  }
+export {
+  uploadFile,
+  uploadFileWithMetadata,
+  deleteFile,
+  replaceFile,
+  getFileUrl,
+  getFileMetadata,
+  listFiles,
+  extractDriveFileId,
 };
+export type { DriveFileMetadata };
+
+export const storageService = driveStorageService;
+

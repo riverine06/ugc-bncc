@@ -9,7 +9,21 @@ export default defineConfig(() => {
     resolve: {
       alias: {
         '@': path.resolve(__dirname, '.'),
+        react: path.resolve(__dirname, 'node_modules/react'),
+        'react-dom': path.resolve(__dirname, 'node_modules/react-dom'),
       },
+      dedupe: ['react', 'react-dom'],
+    },
+    optimizeDeps: {
+      include: [
+        'react',
+        'react-dom',
+        'react-dom/client',
+        'react/jsx-runtime',
+        'react/jsx-dev-runtime',
+        'react-router-dom',
+        'motion/react',
+      ],
     },
     build: {
       target: 'es2020',
@@ -20,13 +34,12 @@ export default defineConfig(() => {
             if (id.includes('node_modules/firebase/')) {
               return 'vendor-firebase';
             }
-            if (id.includes('node_modules/motion/') || id.includes('node_modules/@motionone/')) {
-              return 'vendor-motion';
-            }
             if (
               id.includes('node_modules/react/') ||
               id.includes('node_modules/react-dom/') ||
-              id.includes('node_modules/react-router')
+              id.includes('node_modules/react-router') ||
+              id.includes('node_modules/motion/') ||
+              id.includes('node_modules/@motionone/')
             ) {
               return 'vendor-react';
             }

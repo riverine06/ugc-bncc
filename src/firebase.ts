@@ -1,5 +1,4 @@
 import { initializeApp, getApps, getApp } from "firebase/app";
-import { getStorage, ref, uploadBytesResumable, getDownloadURL, deleteObject } from "firebase/storage";
 import { getAnalytics, isSupported as isAnalyticsSupported, logEvent } from "firebase/analytics";
 import { getMessaging, isSupported as isMessagingSupported } from "firebase/messaging";
 import { initializeFirestore, persistentLocalCache, persistentMultipleTabManager } from "firebase/firestore";
@@ -87,107 +86,20 @@ export function handleFirestoreError(error: unknown, operationType: OperationTyp
   throw new Error(JSON.stringify(errInfo));
 }
 
-// Firebase Storage
-export const storage = getStorage(app);
-
-import { sanitizeFilename, sanitizeStorageFolder, formatStorageErrorMessage } from "./utils/fileValidation";
-
-/**
- * Uploads a file to Firebase Storage with resilient progress reporting,
- * filename/path sanitization, and timeout handling.
- * @param file The file or blob to upload.
- * @param folder The target folder (e.g., 'cadets', 'gallery', 'images', 'documents').
- * @param filename Optional custom filename (will be sanitized).
- * @param onProgress Optional callback for progress percentage (0 - 100).
- */
-export const uploadFileToStorage = (
+// Google Drive Storage Abstraction (replaces Firebase Storage without requiring Blaze plan)
+export const uploadFileToStorage = async (
   file: File | Blob,
   folder: string,
   filename?: string,
   onProgress?: (progress: number) => void
 ): Promise<string> => {
-  return new Promise((resolve, reject) => {
-    try {
-      const cleanFolder = sanitizeStorageFolder(folder);
-      const originalName = filename || (file instanceof File ? file.name : "upload.bin");
-      const cleanName = sanitizeFilename(originalName);
-      
-      const storageRef = ref(storage, `${cleanFolder}/${cleanName}`);
-      const uploadTask = uploadBytesResumable(storageRef, file);
-
-      let isSettled = false;
-      const timeoutId = setTimeout(() => {
-        if (!isSettled) {
-          isSettled = true;
-          try {
-            uploadTask.cancel();
-          } catch (e) {
-            // ignore cancel error
-          }
-          reject(new Error("Firebase Storage connection timed out (20s). Please check your internet connection."));
-        }
-      }, 20000);
-
-      uploadTask.on(
-        "state_changed",
-        (snapshot) => {
-          if (snapshot.totalBytes > 0) {
-            const progress = (snapshot.bytesTransferred / snapshot.totalBytes) * 100;
-            if (onProgress) {
-              onProgress(Math.min(99, Math.round(progress)));
-            }
-          }
-        },
-        (error) => {
-          if (!isSettled) {
-            isSettled = true;
-            clearTimeout(timeoutId);
-            console.error("Firebase Storage Upload Error:", error);
-            const userFriendlyMsg = formatStorageErrorMessage(error);
-            reject(new Error(userFriendlyMsg));
-          }
-        },
-        async () => {
-          if (!isSettled) {
-            isSettled = true;
-            clearTimeout(timeoutId);
-            try {
-              if (onProgress) onProgress(100);
-              const downloadUrl = await getDownloadURL(uploadTask.snapshot.ref);
-              resolve(downloadUrl);
-            } catch (err) {
-              reject(new Error(formatStorageErrorMessage(err)));
-            }
-          }
-        }
-      );
-    } catch (err) {
-      reject(new Error(formatStorageErrorMessage(err)));
-    }
-  });
+  const { uploadFile } = await import("./services/storageService");
+  return uploadFile(file, folder, filename, onProgress);
 };
 
-/**
- * Deletes a file from Firebase Storage given its download URL or storage path.
- * Handles missing objects and errors gracefully without throwing.
- * @param url The public download URL or storage reference path.
- */
 export const deleteFileFromStorage = async (url: string): Promise<void> => {
-  if (!url || typeof url !== "string") return;
-  if (!url.startsWith("http") && !url.startsWith("gs://")) return;
-  
-  try {
-    const fileRef = ref(storage, url);
-    await deleteObject(fileRef);
-    console.log(`[Firebase Storage] File deleted successfully: ${url}`);
-  } catch (err: any) {
-    // If file is already deleted or not found, it's not a failure
-    if (err?.code === "storage/object-not-found") {
-      console.log(`[Firebase Storage] Object already purged from storage: ${url}`);
-      return;
-    }
-    console.warn(`[Firebase Storage] Could not delete file: ${url}`, err?.message || err);
-  }
+  const { deleteFile } = await import("./services/storageService");
+  return deleteFile(url);
 };
 
 // Safe Firebase Analytics helper

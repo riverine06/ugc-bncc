@@ -45,6 +45,7 @@ const Header = React.memo(function Header({
     { id: "leadership", path: "/leadership", label: "LEADERS" },
     { id: "directory", path: "/directory", label: "CADETS" },
     { id: "events", path: "/events", label: "EVENTS" },
+    { id: "notices", path: "/notices", label: "NOTICES" },
     { id: "gallery", path: "/gallery", label: "GALLERY" },
     { id: "achievements", path: "/achievements", label: "AWARDS" },
     { id: "documents", path: "/documents", label: "DOCS" },
