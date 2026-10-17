@@ -188,45 +188,57 @@ const Home = React.memo(function Home({
   }, [notices]);
 
   const coreValues = [
-    {
-      title: "DISCIPLINE",
-      desc: "Strict adherence to military order, command structure, and personal integrity.",
-      cardClass: "border border-emerald-500/35 ring-1 ring-emerald-500/25 shadow-xl shadow-emerald-500/10 hover:shadow-emerald-500/25 hover:border-emerald-400 hover:ring-emerald-500/40 bg-gradient-to-b from-emerald-500/[0.08] via-slate-900/95 to-slate-950 dark:from-emerald-950/40 dark:via-slate-900 dark:to-slate-950",
-      ambientHalo: "bg-emerald-500/20",
-      topLine: "from-emerald-500 to-teal-400",
-      iconBox: "bg-emerald-500/15 border border-emerald-500/30 text-emerald-400 shadow-sm shadow-emerald-500/20",
-      badgeClass: "bg-emerald-500/15 text-emerald-400 border border-emerald-500/30",
-      icon: <ShieldAlert className="h-4.5 w-4.5 text-emerald-400" />,
+   {
+     title: "DISCIPLINE",
+     desc: "Strict adherence to military order, command structure, and personal integrity.",
+     cardClass:
+       "border border-slate-300/80 ring-1 ring-slate-200/80 shadow-xl shadow-slate-300/30 hover:shadow-slate-400/30 hover:border-slate-400 hover:ring-slate-300/80 bg-gradient-to-b from-slate-100 via-white to-slate-50 dark:border-slate-600/60 dark:ring-slate-500/15 dark:shadow-slate-950/30 dark:hover:shadow-slate-500/10 dark:hover:border-slate-500/80 dark:hover:ring-slate-400/20 dark:from-slate-700/40 dark:via-slate-900/95 dark:to-slate-950",
+     ambientHalo: "bg-slate-400/10 dark:bg-slate-400/10",
+     topLine: "from-slate-400 to-slate-300 dark:from-slate-500 dark:to-slate-400",
+     iconBox:
+       "bg-emerald-50 border border-emerald-200 text-emerald-700 shadow-sm shadow-slate-200/50 dark:bg-slate-700/60 dark:border-slate-500/40 dark:text-emerald-400 dark:shadow-slate-950/20",
+     badgeClass:
+       "bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-700/60 dark:text-slate-300 dark:border-slate-500/40",
+     icon: <ShieldAlert className="h-4.5 w-4.5 text-emerald-700 dark:text-emerald-400" />,
     },
-    {
-      title: "LEADERSHIP",
-      desc: "Empowering young cadets to lead from the front in crisis and peace alike.",
-      cardClass: "border border-amber-500/35 ring-1 ring-amber-500/25 shadow-xl shadow-amber-500/10 hover:shadow-amber-500/25 hover:border-amber-400 hover:ring-amber-500/40 bg-gradient-to-b from-amber-500/[0.08] via-slate-900/95 to-slate-950 dark:from-amber-950/40 dark:via-slate-900 dark:to-slate-950",
-      ambientHalo: "bg-amber-500/20",
-      topLine: "from-amber-500 to-yellow-400",
-      iconBox: "bg-amber-500/15 border border-amber-500/30 text-amber-400 shadow-sm shadow-amber-500/20",
-      badgeClass: "bg-amber-500/15 text-amber-400 border border-amber-500/30",
-      icon: <TrendingUp className="h-4.5 w-4.5 text-amber-400" />,
+   {
+     title: "LEADERSHIP",
+     desc: "Empowering young cadets to lead from the front in crisis and peace alike.",
+     cardClass:
+       "border border-slate-300/80 ring-1 ring-slate-200/80 shadow-xl shadow-slate-300/30 hover:shadow-slate-400/30 hover:border-slate-400 hover:ring-slate-300/80 bg-gradient-to-b from-slate-100 via-white to-slate-50 dark:border-slate-600/60 dark:ring-slate-500/15 dark:shadow-slate-950/30 dark:hover:shadow-slate-500/10 dark:hover:border-slate-500/80 dark:hover:ring-slate-400/20 dark:from-slate-700/40 dark:via-slate-900/95 dark:to-slate-950",
+     ambientHalo: "bg-slate-400/10 dark:bg-slate-400/10",
+     topLine: "from-slate-400 to-slate-300 dark:from-slate-500 dark:to-slate-400",
+     iconBox:
+       "bg-amber-50 border border-amber-200 text-amber-700 shadow-sm shadow-slate-200/50 dark:bg-slate-700/60 dark:border-slate-500/40 dark:text-amber-400 dark:shadow-slate-950/20",
+     badgeClass:
+       "bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-700/60 dark:text-slate-300 dark:border-slate-500/40",
+     icon: <TrendingUp className="h-4.5 w-4.5 text-amber-700 dark:text-amber-400" />,
     },
-    {
-      title: "PATRIOTISM",
-      desc: "Unwavering commitment and love for the sovereignty and people of Bangladesh.",
-      cardClass: "border border-red-500/35 ring-1 ring-red-500/25 shadow-xl shadow-red-500/10 hover:shadow-red-500/25 hover:border-red-400 hover:ring-red-500/40 bg-gradient-to-b from-red-500/[0.08] via-slate-900/95 to-slate-950 dark:from-red-950/40 dark:via-slate-900 dark:to-slate-950",
-      ambientHalo: "bg-red-500/20",
-      topLine: "from-red-500 to-rose-400",
-      iconBox: "bg-red-500/15 border border-red-500/30 text-red-400 shadow-sm shadow-red-500/20",
-      badgeClass: "bg-red-500/15 text-red-400 border border-red-500/30",
-      icon: <Star className="h-4.5 w-4.5 text-red-400" />,
+   {
+     title: "PATRIOTISM",
+     desc: "Unwavering commitment and love for the sovereignty and people of Bangladesh.",
+     cardClass:
+       "border border-slate-300/80 ring-1 ring-slate-200/80 shadow-xl shadow-slate-300/30 hover:shadow-slate-400/30 hover:border-slate-400 hover:ring-slate-300/80 bg-gradient-to-b from-slate-100 via-white to-slate-50 dark:border-slate-600/60 dark:ring-slate-500/15 dark:shadow-slate-950/30 dark:hover:shadow-slate-500/10 dark:hover:border-slate-500/80 dark:hover:ring-slate-400/20 dark:from-slate-700/40 dark:via-slate-900/95 dark:to-slate-950",
+     ambientHalo: "bg-slate-400/10 dark:bg-slate-400/10",
+     topLine: "from-slate-400 to-slate-300 dark:from-slate-500 dark:to-slate-400",
+     iconBox:
+       "bg-red-50 border border-red-200 text-red-700 shadow-sm shadow-slate-200/50 dark:bg-slate-700/60 dark:border-slate-500/40 dark:text-red-400 dark:shadow-slate-950/20",
+     badgeClass:
+       "bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-700/60 dark:text-slate-300 dark:border-slate-500/40",
+     icon: <Star className="h-4.5 w-4.5 text-red-700 dark:text-red-400" />,
     },
-    {
-      title: "SERVICE",
-      desc: "Selfless voluntary contribution to the society during emergencies, camps and floods.",
-      cardClass: "border border-sky-500/35 ring-1 ring-sky-500/25 shadow-xl shadow-sky-500/10 hover:shadow-sky-500/25 hover:border-sky-400 hover:ring-sky-500/40 bg-gradient-to-b from-sky-500/[0.08] via-slate-900/95 to-slate-950 dark:from-sky-950/40 dark:via-slate-900 dark:to-slate-950",
-      ambientHalo: "bg-sky-500/20",
-      topLine: "from-sky-500 to-cyan-400",
-      iconBox: "bg-sky-500/15 border border-sky-500/30 text-sky-400 shadow-sm shadow-sky-500/20",
-      badgeClass: "bg-sky-500/15 text-sky-400 border border-sky-500/30",
-      icon: <Compass className="h-4.5 w-4.5 text-sky-400" />,
+   {
+     title: "SERVICE",
+     desc: "Selfless voluntary contribution to the society during emergencies, camps and floods.",
+     cardClass:
+       "border border-slate-300/80 ring-1 ring-slate-200/80 shadow-xl shadow-slate-300/30 hover:shadow-slate-400/30 hover:border-slate-400 hover:ring-slate-300/80 bg-gradient-to-b from-slate-100 via-white to-slate-50 dark:border-slate-600/60 dark:ring-slate-500/15 dark:shadow-slate-950/30 dark:hover:shadow-slate-500/10 dark:hover:border-slate-500/80 dark:hover:ring-slate-400/20 dark:from-slate-700/40 dark:via-slate-900/95 dark:to-slate-950",
+     ambientHalo: "bg-slate-400/10 dark:bg-slate-400/10",
+     topLine: "from-slate-400 to-slate-300 dark:from-slate-500 dark:to-slate-400",
+     iconBox:
+       "bg-sky-50 border border-sky-200 text-sky-700 shadow-sm shadow-slate-200/50 dark:bg-slate-700/60 dark:border-slate-500/40 dark:text-sky-400 dark:shadow-slate-950/20",
+     badgeClass:
+       "bg-slate-100 text-slate-700 border border-slate-300 dark:bg-slate-700/60 dark:text-slate-300 dark:border-slate-500/40",
+     icon: <Compass className="h-4.5 w-4.5 text-sky-700 dark:text-sky-400" />,
     },
   ];
 
@@ -1387,6 +1399,9 @@ const Home = React.memo(function Home({
           <h2 className="text-2xl md:text-3xl font-display font-extrabold text-army-950 dark:text-white uppercase tracking-tight">
             CORE COMMAND MODULES
           </h2>
+          <p className="text-sm md:text-base text-slate-600 dark:text-blue-100 mt-2">
+               The foundation pillars of the Bangladesh National Cadet Corps training standard.
+          </p>
         </div>
 
         <div className="grid sm:grid-cols-2 lg:grid-cols-4 gap-6 items-stretch">
@@ -1555,11 +1570,13 @@ const Home = React.memo(function Home({
 
           {/* Panel Body */}
           <div className="relative z-10 flex-1 p-5 sm:p-6 space-y-4 max-h-[460px] overflow-y-auto scrollbar-thin scrollbar-thumb-slate-700/60 hover:scrollbar-thumb-amber-500/50">
-            {upcomingEvents.length === 0 ? (
-              <div className="py-8 px-4 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 text-slate-500 italic text-xs text-center space-y-1">
-                <Calendar className="h-7 w-7 text-slate-700 mb-1 stroke-1" />
-                <span>No platoon events scheduled.</span>
-              </div>
+           {upcomingEvents.length === 0 ? (
+             <div className="py-8 px-4 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-300 dark:border-slate-800 bg-white/60 dark:bg-slate-950/30 text-slate-700 dark:text-slate-300 italic text-xs text-center space-y-1">
+               <Calendar className="h-7 w-7 text-amber-600 dark:text-amber-500 mb-1 stroke-1" />
+               <span className="text-slate-700 dark:text-slate-300">
+                 No platoon events scheduled.
+               </span>
+          </div>
             ) : (
               upcomingEvents.slice(0, 3).map((event) => (
                 <div
