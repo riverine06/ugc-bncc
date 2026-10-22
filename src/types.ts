@@ -70,6 +70,7 @@ export interface Member {
   attachmentName?: string; // Original attachment filename
   attachmentSize?: number; // Attachment size in bytes
   attachmentType?: string; // MIME type
+  applicationId?: string; // Linked admission application ID if enlisted via application
 }
 
 export interface Promotion {
@@ -261,6 +262,7 @@ export interface PlatoonApplication {
   photoUrl?: string;
   bloodGroup?: string;
   cadetId?: string;
+  linkedCadetId?: string;
   attachmentUrl?: string;
   attachmentName?: string;
   attachmentSize?: number;

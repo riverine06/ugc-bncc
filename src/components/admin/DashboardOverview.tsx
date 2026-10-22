@@ -1,5 +1,5 @@
 import React from "react";
-import { Users, UserCheck, Calendar, ClipboardList, ShieldAlert } from "lucide-react";
+import { Users, UserCheck, Calendar, ClipboardList, ShieldAlert, Inbox } from "lucide-react";
 
 interface DashboardOverviewProps {
   stats: {
@@ -90,15 +90,24 @@ export default function DashboardOverview({ stats, onNavigate }: DashboardOvervi
               // QUICK COMMAND LINKS
             </h3>
             <p className="text-[11px] text-army-200 font-sans font-light leading-relaxed">
-              Toggle manual profile additions, schedule drills for Victory Day, or approve veteran alumni profiles with one click.
+              Review visitor and cadet communications from the Secure Routing Inbox, update troop rosters, or schedule upcoming drills.
             </p>
           </div>
-          <button
-            onClick={() => onNavigate("members")}
-            className="mt-6 w-full bg-amber-500 hover:bg-amber-600 text-slate-950 font-mono font-black text-[10px] py-2.5 rounded uppercase shadow transition-all duration-200 cursor-pointer text-center"
-          >
-            Insert Manual Profile
-          </button>
+          <div className="mt-6 flex flex-col sm:flex-row gap-2">
+            <button
+              onClick={() => onNavigate("inbox")}
+              className="flex-1 bg-[#124632] hover:bg-[#0c3123] border border-amber-500/40 text-amber-300 font-mono font-bold text-[10px] py-2.5 px-3 rounded uppercase shadow transition-all duration-200 cursor-pointer text-center flex items-center justify-center space-x-1.5"
+            >
+              <Inbox className="h-3.5 w-3.5" />
+              <span>Secure Inbox</span>
+            </button>
+            <button
+              onClick={() => onNavigate("members")}
+              className="flex-1 bg-amber-500 hover:bg-amber-600 text-slate-950 font-mono font-black text-[10px] py-2.5 px-3 rounded uppercase shadow transition-all duration-200 cursor-pointer text-center"
+            >
+              Manage Roster
+            </button>
+          </div>
         </div>
       </div>
     </div>

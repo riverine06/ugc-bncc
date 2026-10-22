@@ -108,7 +108,7 @@ export async function uploadFileWithMetadata(
   const safeFolder = sanitizeStorageFolder(folder);
   const rawName = filename || (file instanceof File ? file.name : `file_${Date.now()}`);
   const safeName = sanitizeFilename(rawName);
-  const finalFilename = `${Date.now()}_${safeName}`;
+  const finalFilename = filename ? safeName : `${Date.now()}_${safeName}`;
 
   if (onProgress) onProgress(15);
 
@@ -197,6 +197,75 @@ export async function uploadFile(
 ): Promise<string> {
   const result = await uploadFileWithMetadata(file, folder, filename, onProgress);
   return result.url;
+}
+
+/**
+ * Universal photo uploader: accepts base64 Data URL, remote image URL, File, or Blob,
+ * securely transmitting it to Google Drive and returning the shareable Drive URL.
+ */
+export async function uploadPhotoSource(
+  photoSource: string | File | Blob,
+  folder: string = "profiles",
+  filename?: string
+): Promise<string> {
+  if (!photoSource) return "";
+
+  if (photoSource instanceof File || photoSource instanceof Blob) {
+    return await uploadFile(photoSource, folder, filename);
+  }
+
+  const safeFolder = sanitizeStorageFolder(folder);
+  const rawName = filename || `photo_${Date.now()}.jpg`;
+  const safeName = sanitizeFilename(rawName);
+
+  // If base64 data URL, convert to Blob for robust multipart upload
+  if (photoSource.startsWith("data:")) {
+    try {
+      const arr = photoSource.split(",");
+      const mime = arr[0].match(/:(.*?);/)?.[1] || "image/jpeg";
+      const bstr = atob(arr[1]);
+      let n = bstr.length;
+      const u8arr = new Uint8Array(n);
+      while (n--) {
+        u8arr[n] = bstr.charCodeAt(n);
+      }
+      const blob = new Blob([u8arr], { type: mime });
+      return await uploadFile(blob, safeFolder, safeName);
+    } catch {
+      // Fallback to sending dataUrl in JSON body
+    }
+  }
+
+  // Pass JSON payload with dataUrl or imageUrl directly to /api/drive/upload
+  let accessToken = getGoogleAccessToken();
+  const headers: Record<string, string> = { "Content-Type": "application/json" };
+  if (accessToken) {
+    headers["Authorization"] = `Bearer ${accessToken}`;
+  }
+
+  const body: any = {
+    folder: safeFolder,
+    filename: safeName,
+  };
+  if (photoSource.startsWith("data:")) {
+    body.dataUrl = photoSource;
+  } else {
+    body.imageUrl = photoSource;
+  }
+
+  const res = await fetch("/api/drive/upload", {
+    method: "POST",
+    headers,
+    body: JSON.stringify(body),
+  });
+
+  if (!res.ok) {
+    const errBody = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+    throw new Error(errBody.error || `Photo upload failed with status ${res.status}`);
+  }
+
+  const data = await res.json();
+  return data.url;
 }
 
 /**

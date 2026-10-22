@@ -92,7 +92,7 @@ export function sanitizeFilename(filename: string): string {
   // Ensure the filename is not excessively long
   const truncated = safeName.slice(-100);
   
-  return `${Date.now()}_${truncated}`;
+  return truncated || `file_${Date.now()}`;
 }
 
 /**
@@ -100,6 +100,15 @@ export function sanitizeFilename(filename: string): string {
  */
 export function sanitizeStorageFolder(folder: string): string {
   const allowedFolders = [
+    "active_cadets",
+    "active-cadets",
+    "active_cadet",
+    "alumni",
+    "alumnus",
+    "puo",
+    "puos",
+    "commander",
+    "commanders",
     "cadets",
     "avatars",
     "profiles",

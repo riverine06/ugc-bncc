@@ -1,12 +1,14 @@
 import React from "react";
 import { 
   Plus, FileText, Trash2, ShieldAlert, Edit, Upload, Loader2, CheckCircle2, 
-  Search, ArrowUpDown, ChevronLeft, ChevronRight, Copy, X, AlertTriangle, Check, Download 
+  Search, ArrowUpDown, ChevronLeft, ChevronRight, Copy, X, AlertTriangle, Check, Download,
+  Cloud, HardDrive, ExternalLink
 } from "lucide-react";
 import { uploadFileToStorage, deleteFileFromStorage, auth } from "../../firebase";
 import { validateDocumentFile } from "../../utils/fileValidation";
 import { subscribeToCollection, createDocument, updateDocument, softDeleteRecord, generateId } from "../../firebaseService";
 import { documentsService } from "../../services/documents";
+import { authService, isGoogleDriveConnected } from "../../services/auth";
 
 interface DocumentVaultCMSProps {
   onRefresh: () => void;
@@ -31,6 +33,33 @@ export default function DocumentVaultCMS({ onRefresh }: DocumentVaultCMSProps) {
   const [editingDoc, setEditingDoc] = React.useState<any | null>(null);
   const [docUploading, setDocUploading] = React.useState(false);
   const [docProgress, setDocProgress] = React.useState<number | null>(null);
+
+  // Google Drive Integration State
+  const [driveConnected, setDriveConnected] = React.useState<boolean>(isGoogleDriveConnected());
+  const [connectingDrive, setConnectingDrive] = React.useState<boolean>(false);
+
+  React.useEffect(() => {
+    const checkDrive = () => setDriveConnected(isGoogleDriveConnected());
+    window.addEventListener("focus", checkDrive);
+    return () => window.removeEventListener("focus", checkDrive);
+  }, []);
+
+  const handleConnectDrive = async () => {
+    setConnectingDrive(true);
+    try {
+      const token = await authService.requestGoogleDriveAuthorization();
+      if (token) {
+        setDriveConnected(true);
+        showToast("Google Drive connected! Documents will sync to My Drive > UGC BNCC > Documents", "success");
+      } else {
+        showToast("Google Drive authorization was not granted.", "error");
+      }
+    } catch (err: any) {
+      showToast(`Drive connection note: ${err?.message || "Popup closed or cancelled"}`, "error");
+    } finally {
+      setConnectingDrive(false);
+    }
+  };
 
   // Filters, search, pagination, sorting, selections
   const [searchTerm, setSearchTerm] = React.useState("");
@@ -181,8 +210,13 @@ export default function DocumentVaultCMS({ onRefresh }: DocumentVaultCMSProps) {
         downloadUrl = await uploadFileToStorage(file, targetFolder, validation.cleanFilename, (p) => {
           setDocProgress(p);
         });
+        setDriveConnected(true);
+        showToast(
+          `Document "${file.name}" uploaded to Google Drive (My Drive > UGC BNCC > ${form.isInternal ? "Private > Internal Documents" : "Documents"})!`,
+          "success"
+        );
       } catch (storageErr: any) {
-        console.warn("Firebase Storage upload failed or timed out, using fallback encoding:", storageErr);
+        console.warn("Storage upload failed or unauthorized, using fallback encoding:", storageErr);
         setDocProgress(50);
         downloadUrl = await new Promise<string>((resolve, reject) => {
           const reader = new FileReader();
@@ -193,6 +227,11 @@ export default function DocumentVaultCMS({ onRefresh }: DocumentVaultCMSProps) {
           reader.onerror = (err) => reject(err);
           reader.readAsDataURL(file);
         });
+        setDriveConnected(false);
+        showToast(
+          `Document saved in database (Base64). Google Drive was not connected (click "Connect Google Drive" to sync files to your Google Drive).`,
+          "info"
+        );
       }
 
       const autoTitle = form.title || file.name.replace(/\.[^/.]+$/, "").replace(/[-_]/g, " ");
@@ -203,7 +242,6 @@ export default function DocumentVaultCMS({ onRefresh }: DocumentVaultCMSProps) {
         fileSize: sizeStr,
         title: autoTitle,
       }));
-      showToast(`Document "${file.name}" uploaded successfully! (${sizeStr}) [Path: ${targetFolder}]`, "success");
     } catch (err: any) {
       showToast(`File upload failed: ${err.message || err}`, "error");
     } finally {
@@ -420,7 +458,31 @@ export default function DocumentVaultCMS({ onRefresh }: DocumentVaultCMSProps) {
           </p>
         </div>
 
-        <div className="flex items-center space-x-2 w-full sm:w-auto justify-end font-mono">
+        <div className="flex flex-wrap items-center gap-2.5 w-full sm:w-auto justify-end font-mono">
+          {/* Google Drive Status & Connect */}
+          {driveConnected ? (
+            <div className="flex items-center space-x-1.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold">
+              <Cloud className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+              <span>Drive: <span className="text-emerald-600 dark:text-emerald-300">Connected</span></span>
+              <span className="hidden xl:inline text-[9px] text-emerald-600/70 font-normal ml-1">(&gt; UGC BNCC &gt; Documents)</span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleConnectDrive}
+              disabled={connectingDrive}
+              className="flex items-center space-x-1.5 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-300 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold transition cursor-pointer"
+              title="Connect Google Drive so documents upload directly into your Google Drive"
+            >
+              {connectingDrive ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-500 shrink-0" />
+              ) : (
+                <Cloud className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+              )}
+              <span>{connectingDrive ? "Connecting..." : "Connect Google Drive"}</span>
+            </button>
+          )}
+
           {selectedIds.length > 0 && (
             <button
               onClick={handleBulkArchive}
@@ -584,8 +646,23 @@ export default function DocumentVaultCMS({ onRefresh }: DocumentVaultCMSProps) {
                       <h4 className="font-display font-bold text-slate-900 dark:text-white text-xs break-words">
                         {doc.title}
                       </h4>
-                      <p className="text-[10px] text-slate-400 font-mono mt-0.5 break-words">
-                        Category: <span className="text-amber-500 uppercase font-bold">{doc.category}</span> | Size: {doc.fileSize} | Published: {doc.uploadedAt ? doc.uploadedAt.split("T")[0] : doc.date || ""}
+                      <p className="text-[10px] text-slate-400 font-mono mt-0.5 break-words flex flex-wrap items-center gap-1.5">
+                        <span>Category: <span className="text-amber-500 uppercase font-bold">{doc.category}</span></span>
+                        <span>•</span>
+                        <span>Size: {doc.fileSize}</span>
+                        <span>•</span>
+                        <span>Published: {doc.uploadedAt ? doc.uploadedAt.split("T")[0] : doc.date || ""}</span>
+                        {doc.downloadUrl?.includes("googleusercontent.com") || doc.downloadUrl?.includes("drive.google.com") ? (
+                          <span className="bg-emerald-950/85 border border-emerald-500/40 text-emerald-300 font-mono text-[8px] px-1.5 py-0.2 rounded uppercase font-bold inline-flex items-center space-x-1">
+                            <Cloud className="h-2.5 w-2.5" />
+                            <span>Drive</span>
+                          </span>
+                        ) : doc.downloadUrl?.startsWith("data:") ? (
+                          <span className="bg-amber-950/85 border border-amber-500/40 text-amber-300 font-mono text-[8px] px-1.5 py-0.2 rounded uppercase font-bold inline-flex items-center space-x-1">
+                            <HardDrive className="h-2.5 w-2.5" />
+                            <span>Base64</span>
+                          </span>
+                        ) : null}
                       </p>
                       <p className="text-[11px] text-slate-600 dark:text-slate-400 font-sans mt-1.5 leading-relaxed break-words">
                         {doc.description}
@@ -766,8 +843,38 @@ export default function DocumentVaultCMS({ onRefresh }: DocumentVaultCMSProps) {
                 </div>
               </div>
 
-              <div className="space-y-1">
-                <label className="font-mono text-slate-500 uppercase text-[9px]">Upload Document (Firebase Storage)</label>
+              <div className="space-y-1.5">
+                <div className="flex items-center justify-between">
+                  <label className="font-mono text-slate-500 uppercase text-[9px]">Upload Document (Google Drive / Cloud Storage)</label>
+                  {!driveConnected && (
+                    <button
+                      type="button"
+                      onClick={handleConnectDrive}
+                      disabled={connectingDrive}
+                      className="text-[9px] font-mono font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center space-x-1 cursor-pointer"
+                    >
+                      <Cloud className="h-2.5 w-2.5" />
+                      <span>Connect Drive</span>
+                    </button>
+                  )}
+                </div>
+
+                {/* Destination Indicator */}
+                <div className="text-[9px] font-mono px-2 py-1 rounded bg-slate-100 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                  <span className="text-slate-500">Destination:</span>
+                  {driveConnected ? (
+                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center space-x-1">
+                      <Cloud className="h-2.5 w-2.5" />
+                      <span>My Drive &gt; UGC BNCC &gt; {form.isInternal ? "Private > Internal Documents" : "Documents"}</span>
+                    </span>
+                  ) : (
+                    <span className="text-amber-600 dark:text-amber-400 font-semibold flex items-center space-x-1">
+                      <HardDrive className="h-2.5 w-2.5" />
+                      <span>Local Database (Base64) &bull; Drive Disconnected</span>
+                    </span>
+                  )}
+                </div>
+
                 <div className="flex items-center space-x-2">
                   <label className="flex-1 flex items-center justify-center space-x-2 px-3 py-2 border border-slate-200 dark:border-slate-800 rounded bg-slate-50 dark:bg-slate-850 hover:bg-slate-100 dark:hover:bg-slate-800 transition-colors cursor-pointer text-[10px] font-mono text-slate-600 dark:text-slate-350">
                     {docUploading ? (

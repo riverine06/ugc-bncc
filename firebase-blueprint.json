@@ -251,9 +251,29 @@
         "status": { "type": "string", "maxLength": 32 }
       },
       "required": ["id", "name", "servicePeriod"]
+    },
+    "Correspondence": {
+      "title": "Correspondence",
+      "description": "Visitor and cadet correspondence and inquiries from public contact dispatch",
+      "type": "object",
+      "properties": {
+        "id": { "type": "string" },
+        "senderName": { "type": "string" },
+        "returnEmail": { "type": "string" },
+        "subject": { "type": "string" },
+        "message": { "type": "string" },
+        "status": { "type": "string" },
+        "submittedAt": { "type": "string" },
+        "attachment": { "type": "object" }
+      },
+      "required": ["id", "senderName", "returnEmail", "subject", "message", "status", "submittedAt"]
     }
   },
   "firestore": {
+    "/correspondence/{msgId}": {
+      "schema": "Correspondence",
+      "description": "Public correspondence and inquiries desk"
+    },
     "/former_puos/{formerPuoId}": {
       "schema": "FormerPUO",
       "description": "Historical former PUO records"

@@ -1,11 +1,13 @@
 import React from "react";
 import { 
   Plus, Image as ImageIcon, Trash2, Edit, Search, ArrowUpDown, ChevronLeft, ChevronRight, 
-  Copy, AlertTriangle, Loader2, X, Eye, UploadCloud, FolderKanban, Tent
+  Copy, AlertTriangle, Loader2, X, Eye, UploadCloud, FolderKanban, Tent,
+  Cloud, HardDrive, ExternalLink, CheckCircle2
 } from "lucide-react";
 import { subscribeToCollection, createDocument, updateDocument, softDeleteRecord, generateId } from "../../firebaseService";
 import { auth, uploadFileToStorage } from "../../firebase";
 import { validateImageFile } from "../../utils/fileValidation";
+import { authService, isGoogleDriveConnected } from "../../services/auth";
 
 interface GalleryCMSProps {
   onRefresh: () => void;
@@ -52,6 +54,33 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
   const [isDragActive, setIsDragActive] = React.useState(false);
   const [uploadProgress, setUploadProgress] = React.useState<number | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
+
+  // Google Drive Integration State
+  const [driveConnected, setDriveConnected] = React.useState<boolean>(isGoogleDriveConnected());
+  const [connectingDrive, setConnectingDrive] = React.useState<boolean>(false);
+
+  React.useEffect(() => {
+    const checkDrive = () => setDriveConnected(isGoogleDriveConnected());
+    window.addEventListener("focus", checkDrive);
+    return () => window.removeEventListener("focus", checkDrive);
+  }, []);
+
+  const handleConnectDrive = async () => {
+    setConnectingDrive(true);
+    try {
+      const token = await authService.requestGoogleDriveAuthorization();
+      if (token) {
+        setDriveConnected(true);
+        showToast("Google Drive connected! Uploads will now save into My Drive > UGC BNCC > Public > Gallery", "success");
+      } else {
+        showToast("Google Drive authorization was not granted.", "error");
+      }
+    } catch (err: any) {
+      showToast(`Drive connection note: ${err?.message || "Popup closed or cancelled"}`, "error");
+    } finally {
+      setConnectingDrive(false);
+    }
+  };
 
   // Form State
   const [form, setForm] = React.useState({
@@ -222,7 +251,8 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
         setUploadProgress(Math.max(15, Math.round(p)));
       });
       setForm((prev) => ({ ...prev, imageUrl: url }));
-      showToast(`Image "${file.name}" uploaded successfully to Cloud Storage!`, "success");
+      setDriveConnected(true);
+      showToast(`Photo "${file.name}" uploaded to Google Drive (My Drive > UGC BNCC > Public > Gallery)!`, "success");
     } catch (err: any) {
       console.warn("Storage upload failed/timed out, fallback to FileReader Data URL:", err);
       setUploadProgress(60);
@@ -234,7 +264,11 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
           reader.readAsDataURL(file);
         });
         setForm((prev) => ({ ...prev, imageUrl: dataUrl }));
-        showToast(`Image loaded locally (Storage note: ${err?.message || "fallback mode"})`, "info");
+        setDriveConnected(false);
+        showToast(
+          `Image saved in database (Base64). Google Drive was not connected (click "Connect Google Drive" to sync files to your Google Drive).`,
+          "info"
+        );
       } catch (readErr: any) {
         showToast(`Failed to process image: ${err?.message || "Unknown error"}`, "error");
       }
@@ -415,26 +449,52 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
       )}
 
       {/* Top Header Controls Panel */}
-      <div className="flex flex-col sm:flex-row gap-4 justify-between items-center bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
+      <div className="flex flex-col md:flex-row gap-4 justify-between items-start md:items-center bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <div>
           <h3 className="font-display font-black text-slate-900 dark:text-white text-xs uppercase tracking-wider">
             GALLERY ASSETS MANAGER
           </h3>
           <p className="text-slate-400 text-[10px] mt-0.5">
-            Link and catalog official photos from campouts, drill operations, Victory Day parading, and civil actions.
+            Catalog official photos from campouts, drill operations, Victory Day parading, and civil actions.
           </p>
         </div>
 
-        <button
-          onClick={() => {
-            handleCancelEdit();
-            setShowForm(!showForm);
-          }}
-          className="w-full sm:w-auto bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-600 text-white dark:text-slate-950 font-mono font-extrabold uppercase px-4 py-2 rounded-lg flex items-center justify-center space-x-2 transition-all cursor-pointer text-[10px]"
-        >
-          <Plus className="h-4 w-4" />
-          <span>{showForm ? "Hide Register Form" : "REGISTER PHOTO ASSET"}</span>
-        </button>
+        <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
+          {/* Google Drive Status & Connect */}
+          {driveConnected ? (
+            <div className="flex items-center space-x-1.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold">
+              <Cloud className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+              <span>Drive: <span className="text-emerald-600 dark:text-emerald-300">Connected</span></span>
+              <span className="hidden xl:inline text-[9px] text-emerald-600/70 font-normal ml-1">(&gt; UGC BNCC &gt; Public &gt; Gallery)</span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleConnectDrive}
+              disabled={connectingDrive}
+              className="flex items-center space-x-1.5 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-300 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold transition cursor-pointer"
+              title="Connect Google Drive so uploaded photos save directly into your Google Drive"
+            >
+              {connectingDrive ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-500 shrink-0" />
+              ) : (
+                <Cloud className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+              )}
+              <span>{connectingDrive ? "Connecting..." : "Connect Google Drive"}</span>
+            </button>
+          )}
+
+          <button
+            onClick={() => {
+              handleCancelEdit();
+              setShowForm(!showForm);
+            }}
+            className="w-full sm:w-auto bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-600 text-white dark:text-slate-950 font-mono font-extrabold uppercase px-4 py-2 rounded-lg flex items-center justify-center space-x-2 transition-all cursor-pointer text-[10px]"
+          >
+            <Plus className="h-4 w-4" />
+            <span>{showForm ? "Hide Register Form" : "REGISTER PHOTO ASSET"}</span>
+          </button>
+        </div>
       </div>
 
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
@@ -604,6 +664,26 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
                           {photo.category}
                         </span>
                       </div>
+
+                      {/* Storage Source Badge */}
+                      <div className="absolute top-2 right-2 flex items-center space-x-1">
+                        {photo.imageUrl?.includes("googleusercontent.com") || photo.imageUrl?.includes("drive.google.com") ? (
+                          <span className="bg-emerald-950/85 border border-emerald-500/40 text-emerald-300 font-mono text-[8px] px-1.5 py-0.5 rounded uppercase font-bold flex items-center space-x-1 backdrop-blur-xs" title="Hosted in Google Drive">
+                            <Cloud className="h-2.5 w-2.5" />
+                            <span>Drive</span>
+                          </span>
+                        ) : photo.imageUrl?.startsWith("data:") ? (
+                          <span className="bg-amber-950/85 border border-amber-500/40 text-amber-300 font-mono text-[8px] px-1.5 py-0.5 rounded uppercase font-bold flex items-center space-x-1 backdrop-blur-xs" title="Stored directly in Database (Base64)">
+                            <HardDrive className="h-2.5 w-2.5" />
+                            <span>Base64</span>
+                          </span>
+                        ) : (
+                          <span className="bg-blue-950/85 border border-blue-500/40 text-blue-300 font-mono text-[8px] px-1.5 py-0.5 rounded uppercase font-bold flex items-center space-x-1 backdrop-blur-xs" title="External Web URL">
+                            <ExternalLink className="h-2.5 w-2.5" />
+                            <span>Web</span>
+                          </span>
+                        )}
+                      </div>
                     </div>
 
                     <div className="pt-2.5 flex justify-between items-start gap-2">
@@ -742,29 +822,77 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
                 />
               </div>
 
-              <div className="space-y-1">
+              <div className="space-y-1.5">
                 <div className="flex items-center justify-between">
                   <label className="font-mono text-slate-500 uppercase text-[9px]">Image URL Link / Direct Asset</label>
-                  <button
-                    type="button"
-                    onClick={() => fileInputRef.current?.click()}
-                    className="text-[9px] font-mono font-bold text-amber-500 hover:underline cursor-pointer uppercase"
-                  >
-                    + Direct Upload
-                  </button>
+                  <div className="flex items-center space-x-2">
+                    {!driveConnected && (
+                      <button
+                        type="button"
+                        onClick={handleConnectDrive}
+                        disabled={connectingDrive}
+                        className="text-[9px] font-mono font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center space-x-1 cursor-pointer"
+                      >
+                        <Cloud className="h-2.5 w-2.5" />
+                        <span>Connect Drive</span>
+                      </button>
+                    )}
+                    <button
+                      type="button"
+                      onClick={() => fileInputRef.current?.click()}
+                      className="text-[9px] font-mono font-bold text-amber-500 hover:underline cursor-pointer uppercase flex items-center space-x-1"
+                    >
+                      <UploadCloud className="h-2.5 w-2.5" />
+                      <span>+ Direct Upload</span>
+                    </button>
+                  </div>
                 </div>
+
+                {/* Storage Target Info Strip */}
+                <div className="text-[9px] font-mono px-2 py-1 rounded bg-slate-100 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                  <span className="text-slate-500">Destination:</span>
+                  {driveConnected ? (
+                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center space-x-1">
+                      <Cloud className="h-2.5 w-2.5" />
+                      <span>My Drive &gt; UGC BNCC &gt; Public &gt; Gallery</span>
+                    </span>
+                  ) : (
+                    <span className="text-amber-600 dark:text-amber-400 font-semibold flex items-center space-x-1">
+                      <HardDrive className="h-2.5 w-2.5" />
+                      <span>Local Database (Base64) &bull; Drive Disconnected</span>
+                    </span>
+                  )}
+                </div>
+
                 <input
                   type="text"
                   required
                   placeholder="e.g., https://example.com/photo.jpg or direct uploaded asset"
                   value={form.imageUrl}
                   onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-                  className="bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded py-1.5 px-3 w-full text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
+                  className="bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded py-1.5 px-3 w-full text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500 text-xs"
                 />
                 {form.imageUrl && (
-                  <div className="mt-1.5 relative w-full h-24 rounded border border-slate-200 dark:border-slate-800 overflow-hidden bg-black/40 flex items-center justify-center">
+                  <div className="mt-1.5 relative w-full h-28 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden bg-black/40 flex items-center justify-center">
                     <img src={form.imageUrl} alt="Thumbnail preview" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
-                    <span className="absolute bottom-1 right-1 bg-black/80 text-amber-400 text-[8px] font-mono px-1 rounded">Asset Loaded</span>
+                    <div className="absolute bottom-1.5 right-1.5 flex items-center space-x-1">
+                      {form.imageUrl.includes("googleusercontent.com") || form.imageUrl.includes("drive.google.com") ? (
+                        <span className="bg-emerald-950/90 border border-emerald-500/40 text-emerald-400 text-[8px] font-mono px-1.5 py-0.5 rounded flex items-center space-x-1 font-semibold">
+                          <Cloud className="h-2.5 w-2.5" />
+                          <span>Google Drive Asset</span>
+                        </span>
+                      ) : form.imageUrl.startsWith("data:") ? (
+                        <span className="bg-amber-950/90 border border-amber-500/40 text-amber-300 text-[8px] font-mono px-1.5 py-0.5 rounded flex items-center space-x-1 font-semibold">
+                          <HardDrive className="h-2.5 w-2.5" />
+                          <span>Stored in Database (Base64)</span>
+                        </span>
+                      ) : (
+                        <span className="bg-blue-950/90 border border-blue-500/40 text-blue-300 text-[8px] font-mono px-1.5 py-0.5 rounded flex items-center space-x-1 font-semibold">
+                          <ExternalLink className="h-2.5 w-2.5" />
+                          <span>Web Link Asset</span>
+                        </span>
+                      )}
+                    </div>
                   </div>
                 )}
               </div>

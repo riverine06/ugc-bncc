@@ -5,12 +5,12 @@ import {
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, FileSpreadsheet,
   Info, Sparkles, Eye, EyeOff, Copy, AlertTriangle, X,
   Award, History, UserCheck, Shield, Briefcase, Building2, Home,
-  Paperclip, File, ExternalLink, ZoomIn
+  Paperclip, File, ExternalLink, ZoomIn, Cloud, HardDrive, Loader2
 } from "lucide-react";
 import { Member, BNCCRank, MemberStatus } from "../../types";
 import { createDocument, updateDocument, deleteDocument, softDeleteRecord, generateId } from "../../firebaseService";
 import { auth } from "../../firebase";
-import { processAndUploadDocument } from "../../utils/imageUtils";
+import { processAndUploadDocument, processAndUploadImage } from "../../utils/imageUtils";
 
 const CADET_RANKS: BNCCRank[] = [
   BNCCRank.RECRUIT,
@@ -1274,15 +1274,22 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
                       type="file"
                       accept="image/*"
                       className="hidden"
-                      onChange={(e) => {
+                      onChange={async (e) => {
                         const file = e.target.files?.[0];
                         if (file) {
-                          const reader = new FileReader();
-                          reader.onloadend = () => {
-                            setNewPuoForm({ ...newPuoForm, photoUrl: reader.result as string });
-                            showToast("Uploaded photo preview successfully", "success");
-                          };
-                          reader.readAsDataURL(file);
+                          try {
+                            showToast("Uploading Commander portrait to Google Drive (PUO)...", "info");
+                            const photoUrl = await processAndUploadImage(file, "puo", 800, 0.85);
+                            setNewPuoForm((prev) => ({ ...prev, photoUrl }));
+                            showToast(
+                              photoUrl.startsWith("http")
+                                ? "Commander photo stored in Google Drive (My Drive > UGC BNCC > Public > Profiles > PUO)!"
+                                : "Commander photo uploaded successfully!",
+                              "success"
+                            );
+                          } catch (err: any) {
+                            showToast(err.message || "Failed to upload photo", "error");
+                          }
                         }
                       }}
                     />
@@ -2391,15 +2398,28 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
                       type="file"
                       accept="image/*"
                       className="hidden"
-                      onChange={(e) => {
+                      onChange={async (e) => {
                         const file = e.target.files?.[0];
                         if (file) {
-                          const reader = new FileReader();
-                          reader.onloadend = () => {
-                            setForm({ ...form, photoUrl: reader.result as string });
-                            showToast("Uploaded photo preview successfully", "success");
-                          };
-                          reader.readAsDataURL(file);
+                          try {
+                            const targetFolder = form.status === MemberStatus.ALUMNI 
+                              ? "alumni" 
+                              : (form.status === MemberStatus.PLATOON_OFFICER || form.status === MemberStatus.FORMER_PUO || form.rank === BNCCRank.PLATOON_UNDER_OFFICER)
+                                ? "puo"
+                                : "active_cadets";
+                            const folderLabel = targetFolder === "alumni" ? "Alumni" : targetFolder === "puo" ? "PUO" : "Active Cadets";
+                            showToast(`Uploading profile photo to Google Drive (${folderLabel})...`, "info");
+                            const photoUrl = await processAndUploadImage(file, targetFolder, 800, 0.85);
+                            setForm((prev) => ({ ...prev, photoUrl }));
+                            showToast(
+                              photoUrl.startsWith("http")
+                                ? `Profile photo stored in Google Drive (My Drive > UGC BNCC > Public > Profiles > ${folderLabel})!`
+                                : "Profile photo uploaded successfully!",
+                              "success"
+                            );
+                          } catch (err: any) {
+                            showToast(err.message || "Failed to upload photo", "error");
+                          }
                         }
                       }}
                     />
@@ -2442,15 +2462,22 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
                         type="file"
                         accept="image/*"
                         className="hidden"
-                        onChange={(e) => {
+                        onChange={async (e) => {
                           const file = e.target.files?.[0];
                           if (file) {
-                            const reader = new FileReader();
-                            reader.onloadend = () => {
-                              setForm({ ...form, cadetIdImage: reader.result as string });
-                              showToast("Uploaded ID card reference successfully", "success");
-                            };
-                            reader.readAsDataURL(file);
+                            try {
+                              showToast("Uploading ID document to Google Drive...", "info");
+                              const cadetIdImage = await processAndUploadImage(file, "cadet_records", 1200, 0.85);
+                              setForm((prev) => ({ ...prev, cadetIdImage }));
+                              showToast(
+                                cadetIdImage.startsWith("http")
+                                  ? "ID card stored in Google Drive (My Drive > UGC BNCC > Private > Cadet Records)!"
+                                  : "ID card uploaded successfully!",
+                                "success"
+                              );
+                            } catch (err: any) {
+                              showToast(err.message || "Failed to upload ID reference", "error");
+                            }
                           }
                         }}
                       />

@@ -299,19 +299,25 @@ export default function App() {
     });
 
     // 7. Contact & Settings Sync
-    const unsubContact = onSnapshot(doc(db, "settings", "contact"), (docSnap) => {
-      if (docSnap.exists()) {
-        const data = docSnap.data();
-        setContactInfo({
-          location: data.location || "Uttara Govt. College campus,\nSector-7, Uttara, Dhaka-1230",
-          phone: data.phone || "+880 1712-345678 (Hotline)",
-          email: data.email || "ugc.bncc@gmail.com",
-          timings: data.timings || "Sun - Thu, 09:00 AM - 05:00 PM",
-          footerAbout: data.footerAbout || "The Bangladesh National Cadet Corps (BNCC) Platoon of Uttara Government College serves as a premier training command, molding disciplined future military and civil leaders.",
-          legalNotice: data.legalNotice || "All digital military dossiers, cadet records, and duty rosters are protected by UGC BNCC Command regulations. Unauthorized access is strictly prohibited.",
-        });
+    const unsubContact = onSnapshot(
+      doc(db, "settings", "contact"),
+      (docSnap) => {
+        if (docSnap.exists()) {
+          const data = docSnap.data();
+          setContactInfo({
+            location: data.location || "Uttara Govt. College campus,\nSector-7, Uttara, Dhaka-1230",
+            phone: data.phone || "+880 1712-345678 (Hotline)",
+            email: data.email || "ugc.bncc@gmail.com",
+            timings: data.timings || "Sun - Thu, 09:00 AM - 05:00 PM",
+            footerAbout: data.footerAbout || "The Bangladesh National Cadet Corps (BNCC) Platoon of Uttara Government College serves as a premier training command, molding disciplined future military and civil leaders.",
+            legalNotice: data.legalNotice || "All digital military dossiers, cadet records, and duty rosters are protected by UGC BNCC Command regulations. Unauthorized access is strictly prohibited.",
+          });
+        }
+      },
+      (error) => {
+        console.warn("[App] Contact settings snapshot issue (serving default contact):", error?.message || error);
       }
-    });
+    );
 
     return () => {
       unsubMembers();

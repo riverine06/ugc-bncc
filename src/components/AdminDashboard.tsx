@@ -17,8 +17,17 @@ import {
   X,
   ExternalLink,
   Tent,
+  Cloud,
+  HardDrive,
+  Loader2,
+  CheckCircle2,
+  FolderKanban,
+  ArrowUpRight,
+  Inbox,
 } from "lucide-react";
-import { User, Member, PlatoonEvent, PlatoonApplication, BNCCRank } from "../types";
+import { User, Member, PlatoonEvent, PlatoonApplication, BNCCRank, MemberStatus } from "../types";
+import { isGoogleDriveConnected, authService, getGoogleAccessToken } from "../services/auth";
+import { uploadFileToStorage } from "../firebase";
 
 // Import primary overview panel directly for instant tab render
 import DashboardOverview from "./admin/DashboardOverview";
@@ -26,6 +35,7 @@ import DashboardOverview from "./admin/DashboardOverview";
 // Code-split specialized administrative sub-panels on demand
 const MembersManager = React.lazy(() => import("./admin/MembersManager"));
 const AdmissionsInbox = React.lazy(() => import("./admin/AdmissionsInbox"));
+const SecureInbox = React.lazy(() => import("./admin/SecureInbox"));
 const LeadershipReferences = React.lazy(() => import("./admin/LeadershipReferences"));
 const OperationsScheduler = React.lazy(() => import("./admin/OperationsScheduler"));
 const NoticeBoardCMS = React.lazy(() => import("./admin/NoticeBoardCMS"));
@@ -46,7 +56,7 @@ function AdminPanelSkeleton() {
     </div>
   );
 }
-import { generateId, createDocument, updateDocument, softDeleteRecord } from "../firebaseService";
+import { generateId, createDocument, updateDocument, softDeleteRecord, subscribeToCollection } from "../firebaseService";
 
 import { AdminFeedbackProvider, useAdminFeedback } from "./admin/AdminUIFeedback";
 import SEO from "./SEO";
@@ -74,6 +84,7 @@ type TabType =
   | "overview"
   | "members"
   | "admissions"
+  | "inbox"
   | "leadership"
   | "events"
   | "camps"
@@ -99,6 +110,347 @@ function AdminDashboardContent({
   const [activeTab, setActiveTab] = React.useState<TabType>("overview");
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [isSubmittingEvent, setIsSubmittingEvent] = React.useState(false);
+  const [unreadInboxCount, setUnreadInboxCount] = React.useState<number>(0);
+
+  // Subscribe in real-time to correspondence unread counter
+  React.useEffect(() => {
+    const unsub = subscribeToCollection<any>("correspondence", (items) => {
+      const unread = (items || []).filter((m: any) => m.status === "Unread").length;
+      setUnreadInboxCount(unread);
+    });
+    return () => unsub();
+  }, []);
+
+  // Google Drive Cloud State & Photo Migration
+  const [driveConnected, setDriveConnected] = React.useState<boolean>(isGoogleDriveConnected());
+  const [connectingDrive, setConnectingDrive] = React.useState<boolean>(false);
+  const [showDriveModal, setShowDriveModal] = React.useState<boolean>(false);
+  const [syncingAllPhotos, setSyncingAllPhotos] = React.useState<boolean>(false);
+  const [syncProgressText, setSyncProgressText] = React.useState<string>("");
+
+  // Check token health with Google Drive API
+  const verifyTokenHealth = async (): Promise<boolean> => {
+    const token = getGoogleAccessToken();
+    if (!token) return false;
+    try {
+      const res = await fetch("https://www.googleapis.com/drive/v3/about?fields=user", {
+        headers: { Authorization: `Bearer ${token}` },
+      });
+      return res.ok;
+    } catch {
+      return false;
+    }
+  };
+
+  React.useEffect(() => {
+    let isMounted = true;
+    const check = async () => {
+      const healthy = await verifyTokenHealth();
+      if (isMounted) setDriveConnected(healthy);
+    };
+    check();
+    window.addEventListener("focus", check);
+    return () => {
+      isMounted = false;
+      window.removeEventListener("focus", check);
+    };
+  }, []);
+
+  const handleConnectDrive = async () => {
+    setConnectingDrive(true);
+    try {
+      const token = await authService.requestGoogleDriveAuthorization();
+      if (token) {
+        setDriveConnected(true);
+        showToast("Google Drive Connected! All photo uploads now store directly in My Drive > UGC BNCC", "success");
+      } else {
+        showToast("Google Drive authorization was not granted.", "error");
+      }
+    } catch (err: any) {
+      showToast(`Drive connection note: ${err?.message || "Popup cancelled"}`, "error");
+    } finally {
+      setConnectingDrive(false);
+    }
+  };
+
+  const isDriveUrl = (url?: string) => {
+    if (!url) return false;
+    return url.includes("drive.google.com") || url.includes("googleusercontent.com");
+  };
+
+  // Direct server-side upload: passes dataUrl or remote imageUrl to /api/drive/upload
+  const uploadPhotoToDriveServer = async (photoSource: string, folder: string, filename: string): Promise<string> => {
+    if (isDriveUrl(photoSource)) {
+      return photoSource;
+    }
+
+    const token = getGoogleAccessToken();
+    const headers: Record<string, string> = { "Content-Type": "application/json" };
+    if (token) {
+      headers["Authorization"] = `Bearer ${token}`;
+    }
+
+    const bodyPayload: any = { folder, filename };
+    if (photoSource.startsWith("data:")) {
+      bodyPayload.dataUrl = photoSource;
+    } else {
+      bodyPayload.imageUrl = photoSource;
+    }
+
+    const res = await fetch("/api/drive/upload", {
+      method: "POST",
+      headers,
+      body: JSON.stringify(bodyPayload),
+    });
+
+    if (!res.ok) {
+      const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
+      throw new Error(errData.error || `Upload failed (${res.status})`);
+    }
+
+    const data = await res.json();
+    return data.url;
+  };
+
+  const handleSyncAllExistingPhotos = async () => {
+    // 1. Verify token validity before running migration
+    setSyncProgressText("Checking Google Drive connection...");
+    const isHealthy = await verifyTokenHealth();
+    let currentToken = getGoogleAccessToken();
+
+    if (!isHealthy || !currentToken) {
+      setSyncProgressText("Connecting to Google Drive...");
+      try {
+        currentToken = await authService.requestGoogleDriveAuthorization();
+        if (currentToken) {
+          setDriveConnected(true);
+        } else {
+          showToast("Google Drive authorization is required to sync photos.", "error");
+          setSyncProgressText("");
+          return;
+        }
+      } catch (err: any) {
+        showToast(`Authorization required: ${err?.message || "Popup closed or blocked"}`, "error");
+        setSyncProgressText("");
+        return;
+      }
+    }
+
+    setSyncingAllPhotos(true);
+    setSyncProgressText("Scanning database for photos...");
+    let syncedCount = 0;
+    let failedCount = 0;
+    let firstErrorMsg = "";
+
+    try {
+      const { collection, getDocs } = await import("firebase/firestore");
+      const { db } = await import("../firebase");
+
+      // 1. Cadets / Members photos & ID documents
+      const cadetsSnap = await getDocs(collection(db, "cadets"));
+      const cadetsToSync: any[] = [];
+      const cadetIdsToSync: any[] = [];
+      cadetsSnap.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (data.photoUrl && !isDriveUrl(data.photoUrl)) {
+          cadetsToSync.push({ id: docSnap.id, ...data });
+        }
+        if (data.cadetIdImage && !isDriveUrl(data.cadetIdImage)) {
+          cadetIdsToSync.push({ id: docSnap.id, ...data });
+        }
+      });
+
+      // 2. Applications photos
+      const appsSnap = await getDocs(collection(db, "applications"));
+      const appsToSync: any[] = [];
+      appsSnap.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (data.photoUrl && !isDriveUrl(data.photoUrl)) {
+          appsToSync.push({ id: docSnap.id, ...data });
+        }
+      });
+
+      // 3. Gallery photos
+      const gallerySnap = await getDocs(collection(db, "gallery"));
+      const galleryToSync: any[] = [];
+      gallerySnap.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (data.imageUrl && !isDriveUrl(data.imageUrl)) {
+          galleryToSync.push({ id: docSnap.id, ...data });
+        }
+      });
+
+      // 4. Events photos
+      const eventsSnap = await getDocs(collection(db, "events"));
+      const eventsToSync: any[] = [];
+      eventsSnap.forEach((docSnap) => {
+        const data = docSnap.data();
+        if (data.imageUrl && !isDriveUrl(data.imageUrl)) {
+          eventsToSync.push({ id: docSnap.id, ...data });
+        }
+      });
+
+      const totalToSync = cadetsToSync.length + cadetIdsToSync.length + appsToSync.length + galleryToSync.length + eventsToSync.length;
+      if (totalToSync === 0) {
+        showToast("All photos across the database are already stored in Google Drive!", "success");
+        setSyncingAllPhotos(false);
+        setSyncProgressText("");
+        return;
+      }
+
+      setSyncProgressText(`Found ${totalToSync} photos. Transferring directly to Google Drive...`);
+
+      // Sync Cadets Profile Portraits
+      for (const cadet of cadetsToSync) {
+        try {
+          setSyncProgressText(`Uploading portrait for ${cadet.fullName || cadet.id}...`);
+          const cleanId = (cadet.id || "cadet").replace(/[^a-zA-Z0-9_-]/g, "_");
+          const cleanName = (cadet.fullName || "member").replace(/[^a-zA-Z0-9_-]/g, "_");
+          const targetName = `${cleanId}_${cleanName}.jpg`;
+          const cadetFolder = cadet.status === MemberStatus.ALUMNI 
+            ? "alumni" 
+            : (cadet.status === MemberStatus.PLATOON_OFFICER || cadet.status === MemberStatus.FORMER_PUO || cadet.rank === BNCCRank.PLATOON_UNDER_OFFICER)
+              ? "puo"
+              : "active_cadets";
+          const driveUrl = await uploadPhotoToDriveServer(cadet.photoUrl, cadetFolder, targetName);
+          if (driveUrl && driveUrl.startsWith("http")) {
+            await updateDocument("cadets", cadet.id, { photoUrl: driveUrl });
+            syncedCount++;
+          }
+        } catch (e: any) {
+          if (!firstErrorMsg) firstErrorMsg = e?.message || "Failed";
+          console.error("Cadet photo sync failed:", e);
+          failedCount++;
+          if (e?.message?.includes("expired") || e?.message?.includes("401")) {
+            setDriveConnected(false);
+            break;
+          }
+        }
+      }
+
+      // Sync Cadet ID Documents (Private > Cadet Records)
+      for (const cadet of cadetIdsToSync) {
+        try {
+          setSyncProgressText(`Uploading ID card for ${cadet.fullName || cadet.id}...`);
+          const cleanId = (cadet.id || "cadet").replace(/[^a-zA-Z0-9_-]/g, "_");
+          const targetName = `${cleanId}_id_reference.jpg`;
+          const driveUrl = await uploadPhotoToDriveServer(cadet.cadetIdImage, "cadet_records", targetName);
+          if (driveUrl && driveUrl.startsWith("http")) {
+            await updateDocument("cadets", cadet.id, { cadetIdImage: driveUrl });
+            syncedCount++;
+          }
+        } catch (e: any) {
+          if (!firstErrorMsg) firstErrorMsg = e?.message || "Failed";
+          console.error("Cadet ID sync failed:", e);
+          failedCount++;
+          if (e?.message?.includes("expired") || e?.message?.includes("401")) {
+            setDriveConnected(false);
+            break;
+          }
+        }
+      }
+
+      // Sync Applications
+      for (const app of appsToSync) {
+        try {
+          setSyncProgressText(`Uploading application photo for ${app.fullName || app.id}...`);
+          const cleanId = (app.cadetId || app.id || "app").replace(/[^a-zA-Z0-9_-]/g, "_");
+          const cleanName = (app.fullName || "applicant").replace(/[^a-zA-Z0-9_-]/g, "_");
+          const targetName = `${cleanId}_${cleanName}.jpg`;
+          const appFolder = app.type === "Alumni"
+            ? "alumni"
+            : (app.highestRank && app.highestRank.includes("PUO"))
+              ? "puo"
+              : "active_cadets";
+          const driveUrl = await uploadPhotoToDriveServer(app.photoUrl, appFolder, targetName);
+          if (driveUrl && driveUrl.startsWith("http")) {
+            await updateDocument("applications", app.id, { photoUrl: driveUrl });
+            if (app.cadetId) {
+              try {
+                const { collection, getDocs, query, where, doc, getDoc } = await import("firebase/firestore");
+                const { db } = await import("../firebase");
+                const cDoc = await getDoc(doc(db, "cadets", app.cadetId));
+                if (cDoc.exists()) {
+                  await updateDocument("cadets", app.cadetId, { photoUrl: driveUrl });
+                } else {
+                  const q = query(collection(db, "cadets"), where("id", "==", app.cadetId));
+                  const snap = await getDocs(q);
+                  for (const d of snap.docs) {
+                    await updateDocument("cadets", d.id, { photoUrl: driveUrl });
+                  }
+                }
+              } catch (_) {}
+            }
+            syncedCount++;
+          }
+        } catch (e: any) {
+          if (!firstErrorMsg) firstErrorMsg = e?.message || "Failed";
+          console.error("App photo sync failed:", e);
+          failedCount++;
+          if (e?.message?.includes("expired") || e?.message?.includes("401")) {
+            setDriveConnected(false);
+            break;
+          }
+        }
+      }
+
+      // Sync Gallery
+      for (const item of galleryToSync) {
+        try {
+          setSyncProgressText(`Uploading gallery photo "${item.title || item.id}"...`);
+          const cleanTitle = (item.title || "gallery_photo").replace(/[^a-zA-Z0-9_-]/g, "_");
+          const targetName = `gallery_${cleanTitle}.jpg`;
+          const driveUrl = await uploadPhotoToDriveServer(item.imageUrl, "gallery", targetName);
+          if (driveUrl && driveUrl.startsWith("http")) {
+            await updateDocument("gallery", item.id, { imageUrl: driveUrl });
+            syncedCount++;
+          }
+        } catch (e: any) {
+          if (!firstErrorMsg) firstErrorMsg = e?.message || "Failed";
+          console.error("Gallery sync failed:", e);
+          failedCount++;
+          if (e?.message?.includes("expired") || e?.message?.includes("401")) {
+            setDriveConnected(false);
+            break;
+          }
+        }
+      }
+
+      // Sync Events
+      for (const evt of eventsToSync) {
+        try {
+          setSyncProgressText(`Uploading event photo "${evt.name || evt.id}"...`);
+          const cleanName = (evt.name || "event").replace(/[^a-zA-Z0-9_-]/g, "_");
+          const targetName = `event_${cleanName}.jpg`;
+          const driveUrl = await uploadPhotoToDriveServer(evt.imageUrl, "events", targetName);
+          if (driveUrl && driveUrl.startsWith("http")) {
+            await updateDocument("events", evt.id, { imageUrl: driveUrl });
+            syncedCount++;
+          }
+        } catch (e: any) {
+          if (!firstErrorMsg) firstErrorMsg = e?.message || "Failed";
+          console.error("Event image sync failed:", e);
+          failedCount++;
+          if (e?.message?.includes("expired") || e?.message?.includes("401")) {
+            setDriveConnected(false);
+            break;
+          }
+        }
+      }
+
+      onRefresh();
+      if (failedCount === 0) {
+        showToast(`Drive Migration Complete! Stored ${syncedCount} photos in Google Drive.`, "success");
+      } else {
+        showToast(`Stored ${syncedCount} photos in Google Drive (${failedCount} failed: ${firstErrorMsg}). Please click Re-Authorize if session expired.`, "error");
+      }
+    } catch (err: any) {
+      showToast(`Drive migration error: ${err.message}`, "error");
+    } finally {
+      setSyncingAllPhotos(false);
+      setSyncProgressText("");
+    }
+  };
 
   // Events Form State (shared)
   const [editingEventId, setEditingEventId] = React.useState<string | null>(null);
@@ -262,10 +614,11 @@ function AdminDashboardContent({
   };
 
   // Nav Links List
-  const navLinks = [
+  const navLinks: { id: TabType; label: string; icon: any; badge?: number }[] = [
     { id: "overview", label: "Dashboard", icon: Compass },
     { id: "members", label: "Members", icon: Users },
     { id: "admissions", label: "Applications", icon: ClipboardList },
+    { id: "inbox", label: "Secure Inbox", icon: Inbox, badge: unreadInboxCount > 0 ? unreadInboxCount : undefined },
     { id: "leadership", label: "Leadership", icon: ShieldAlert },
     { id: "events", label: "Events", icon: Calendar },
     { id: "camps", label: "Camp Registry", icon: Tent },
@@ -276,7 +629,7 @@ function AdminDashboardContent({
     { id: "audit", label: "Audit Logs", icon: History },
     { id: "settings", label: "Settings", icon: Settings },
     { id: "trash", label: "Recycle Bin", icon: Trash2 },
-  ] as const;
+  ];
 
   const renderActivePanel = () => {
     switch (activeTab) {
@@ -286,6 +639,8 @@ function AdminDashboardContent({
         return <MembersManager members={members} onRefresh={onRefresh} onDeleteMember={handleDeleteMember} />;
       case "admissions":
         return <AdmissionsInbox applications={applications} onRefresh={onRefresh} />;
+      case "inbox":
+        return <SecureInbox onRefresh={onRefresh} />;
       case "leadership":
         return <LeadershipReferences members={members} onRefresh={onRefresh} />;
       case "events":
@@ -356,14 +711,21 @@ function AdminDashboardContent({
                 <button
                   key={link.id}
                   onClick={() => setActiveTab(link.id)}
-                  className={`w-full flex items-center space-x-3 px-4 py-2 text-xs font-semibold uppercase tracking-wider font-mono rounded transition-all text-left cursor-pointer ${
+                  className={`w-full flex items-center justify-between px-4 py-2 text-xs font-semibold uppercase tracking-wider font-mono rounded transition-all text-left cursor-pointer ${
                     isActive
-                      ? "bg-amber-500 text-slate-950 shadow-sm"
+                      ? "bg-amber-500 text-slate-950 shadow-sm font-bold"
                       : "text-[#a3b899] hover:bg-[#0c2e1d] hover:text-white"
                   }`}
                 >
-                  <LinkIcon className="h-4 w-4 shrink-0" />
-                  <span>{link.label}</span>
+                  <div className="flex items-center space-x-3 truncate">
+                    <LinkIcon className="h-4 w-4 shrink-0" />
+                    <span className="truncate">{link.label}</span>
+                  </div>
+                  {link.badge !== undefined && link.badge > 0 && (
+                    <span className="bg-red-500 text-white font-mono text-[9px] font-black px-1.5 py-0.2 rounded-full animate-pulse ml-2 shrink-0">
+                      {link.badge}
+                    </span>
+                  )}
                 </button>
               );
             })}
@@ -423,14 +785,21 @@ function AdminDashboardContent({
                       setActiveTab(link.id);
                       setMobileMenuOpen(false);
                     }}
-                    className={`w-full flex items-center space-x-3 px-4 py-2.5 text-xs font-semibold uppercase tracking-wider font-mono rounded transition-all text-left ${
+                    className={`w-full flex items-center justify-between px-4 py-2.5 text-xs font-semibold uppercase tracking-wider font-mono rounded transition-all text-left ${
                       isActive
-                        ? "bg-amber-500 text-slate-950"
+                        ? "bg-amber-500 text-slate-950 font-bold"
                         : "text-[#a3b899] hover:bg-[#0c2e1d]"
                     }`}
                   >
-                    <LinkIcon className="h-4 w-4 shrink-0" />
-                    <span>{link.label}</span>
+                    <div className="flex items-center space-x-3 truncate">
+                      <LinkIcon className="h-4 w-4 shrink-0" />
+                      <span className="truncate">{link.label}</span>
+                    </div>
+                    {link.badge !== undefined && link.badge > 0 && (
+                      <span className="bg-red-500 text-white font-mono text-[9px] font-black px-1.5 py-0.2 rounded-full animate-pulse ml-2 shrink-0">
+                        {link.badge}
+                      </span>
+                    )}
                   </button>
                 );
               })}
@@ -452,13 +821,27 @@ function AdminDashboardContent({
               <h2 className="font-display font-black text-slate-900 dark:text-white uppercase text-xs truncate min-w-0">
                 {getActiveTabTitle()}
               </h2>
-              <button
-                onClick={onViewPublicSite}
-                className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 px-3 py-1.5 rounded text-[9px] font-bold font-mono uppercase tracking-wider flex items-center space-x-1 transition-all cursor-pointer shrink-0"
-              >
-                <span>Live Site</span>
-                <ExternalLink className="h-3 w-3" />
-              </button>
+              <div className="flex items-center space-x-2 shrink-0">
+                <button
+                  onClick={() => setShowDriveModal(true)}
+                  className={`px-2.5 py-1.5 rounded text-[9px] font-bold font-mono uppercase tracking-wider flex items-center space-x-1 border transition-all cursor-pointer ${
+                    driveConnected
+                      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20"
+                      : "bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20"
+                  }`}
+                  title="Google Drive Cloud Photos & Sync"
+                >
+                  <Cloud className="h-3 w-3" />
+                  <span>{driveConnected ? "DRIVE" : "CONNECT DRIVE"}</span>
+                </button>
+                <button
+                  onClick={onViewPublicSite}
+                  className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 px-2.5 py-1.5 rounded text-[9px] font-bold font-mono uppercase tracking-wider flex items-center space-x-1 transition-all cursor-pointer"
+                >
+                  <span>Live</span>
+                  <ExternalLink className="h-3 w-3" />
+                </button>
+              </div>
             </div>
             <div className="flex-1 overflow-y-auto p-4 bg-slate-50 dark:bg-slate-950">
               <React.Suspense fallback={<AdminPanelSkeleton />}>
@@ -476,13 +859,27 @@ function AdminDashboardContent({
           <h2 className="font-display font-black text-slate-900 dark:text-white uppercase tracking-wider text-xs">
             {getActiveTabTitle()}
           </h2>
-          <button
-            onClick={onViewPublicSite}
-            className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 px-4 py-2 rounded-lg text-[10px] font-bold font-mono uppercase tracking-wider flex items-center space-x-1.5 transition-all cursor-pointer"
-          >
-            <span>VIEW PUBLIC PORTAL</span>
-            <ExternalLink className="h-3.5 w-3.5" />
-          </button>
+          <div className="flex items-center space-x-3">
+            <button
+              onClick={() => setShowDriveModal(true)}
+              className={`px-3.5 py-2 rounded-lg text-[10px] font-bold font-mono uppercase tracking-wider flex items-center space-x-2 border transition-all cursor-pointer shadow-xs ${
+                driveConnected
+                  ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+                  : "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+              }`}
+              title="Manage Google Drive Cloud Storage and Photo Synchronization"
+            >
+              <Cloud className="h-3.5 w-3.5" />
+              <span>{driveConnected ? "DRIVE CLOUD ACTIVE" : "CONNECT GOOGLE DRIVE"}</span>
+            </button>
+            <button
+              onClick={onViewPublicSite}
+              className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 px-4 py-2 rounded-lg text-[10px] font-bold font-mono uppercase tracking-wider flex items-center space-x-1.5 transition-all cursor-pointer"
+            >
+              <span>VIEW PUBLIC PORTAL</span>
+              <ExternalLink className="h-3.5 w-3.5" />
+            </button>
+          </div>
         </header>
 
         {/* Scroll Content panel */}
@@ -492,6 +889,134 @@ function AdminDashboardContent({
           </React.Suspense>
         </div>
       </div>
+
+      {/* 4. GOOGLE DRIVE CLOUD STORAGE & PHOTO MIGRATION MODAL */}
+      {showDriveModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl max-w-xl w-full p-6 space-y-5 text-slate-800 dark:text-slate-100 animate-in fade-in zoom-in-95 duration-150">
+            {/* Modal Header */}
+            <div className="flex items-start justify-between border-b border-slate-100 dark:border-slate-800 pb-4">
+              <div className="flex items-center space-x-3">
+                <div className={`p-2.5 rounded-lg ${driveConnected ? "bg-emerald-500/10 text-emerald-600 dark:text-emerald-400" : "bg-amber-500/10 text-amber-600 dark:text-amber-400"}`}>
+                  <Cloud className="h-6 w-6" />
+                </div>
+                <div>
+                  <h3 className="font-display font-black text-sm uppercase tracking-wider text-slate-900 dark:text-white">
+                    Google Drive Cloud Photo Storage
+                  </h3>
+                  <p className="text-[11px] text-slate-500 dark:text-slate-400 font-mono mt-0.5">
+                    Central Platoon Repository &amp; Photo Synchronization
+                  </p>
+                </div>
+              </div>
+              <button
+                onClick={() => setShowDriveModal(false)}
+                className="text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-1.5 rounded-lg hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+              >
+                <X className="h-4 w-4" />
+              </button>
+            </div>
+
+            {/* Connection Status Card */}
+            <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
+              <div className="flex items-center space-x-3 min-w-0">
+                <HardDrive className="h-5 w-5 text-amber-500 shrink-0" />
+                <div className="min-w-0">
+                  <div className="flex items-center space-x-2">
+                    <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
+                      Target Repository:
+                    </span>
+                    {driveConnected ? (
+                      <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                        <CheckCircle2 className="h-3 w-3" />
+                        <span>Connected</span>
+                      </span>
+                    ) : (
+                      <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                        <span>Authorization Required</span>
+                      </span>
+                    )}
+                  </div>
+                  <p className="text-[10px] text-slate-500 dark:text-slate-400 font-mono truncate mt-0.5">
+                    My Drive &gt; UGC BNCC &gt; Public &amp; Private Folders
+                  </p>
+                </div>
+              </div>
+
+              <button
+                type="button"
+                onClick={handleConnectDrive}
+                disabled={connectingDrive}
+                className="shrink-0 px-3 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-mono font-bold text-xs uppercase tracking-wider rounded-lg transition-all cursor-pointer flex items-center space-x-1.5 disabled:opacity-50"
+              >
+                {connectingDrive ? (
+                  <>
+                    <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                    <span>Connecting...</span>
+                  </>
+                ) : (
+                  <>
+                    <Cloud className="h-3.5 w-3.5" />
+                    <span>{driveConnected ? "Re-Authorize" : "Connect Drive"}</span>
+                  </>
+                )}
+              </button>
+            </div>
+
+            {/* Folder Structure Preview */}
+            <div className="space-y-1.5 font-mono text-[11px] bg-slate-50 dark:bg-slate-950/60 p-3.5 rounded-lg border border-slate-200 dark:border-slate-800/80 text-slate-600 dark:text-slate-300">
+              <div className="font-bold text-slate-700 dark:text-slate-200 mb-1 flex items-center space-x-1.5">
+                <FolderKanban className="h-3.5 w-3.5 text-amber-500" />
+                <span>Drive Storage Schema (Organized by Category):</span>
+              </div>
+              <div className="pl-2 space-y-0.5 text-[10px] text-slate-500 dark:text-slate-400">
+                <div>📁 <span className="font-bold text-slate-700 dark:text-slate-300">My Drive / UGC BNCC / Public / Profiles:</span> Cadet, Recruit &amp; Alumni portraits</div>
+                <div>📁 <span className="font-bold text-slate-700 dark:text-slate-300">My Drive / UGC BNCC / Public / Gallery:</span> Life in Platoon &amp; Ceremony images</div>
+                <div>📁 <span className="font-bold text-slate-700 dark:text-slate-300">My Drive / UGC BNCC / Public / Camps:</span> Camp &amp; Training photography</div>
+                <div>📁 <span className="font-bold text-slate-700 dark:text-slate-300">My Drive / UGC BNCC / Public / Events:</span> Tactical Operations &amp; notices</div>
+                <div>📁 <span className="font-bold text-slate-700 dark:text-slate-300">My Drive / UGC BNCC / Private / Cadet Records:</span> Identity cards &amp; service records</div>
+              </div>
+            </div>
+
+            {/* Sync Progress Status */}
+            {syncProgressText && (
+              <div className="p-3 rounded-lg bg-amber-500/10 border border-amber-500/20 flex items-center space-x-2.5 text-amber-700 dark:text-amber-300 text-xs font-mono">
+                <Loader2 className="h-4 w-4 animate-spin shrink-0 text-amber-500" />
+                <span className="truncate">{syncProgressText}</span>
+              </div>
+            )}
+
+            {/* Action Buttons */}
+            <div className="flex flex-col sm:flex-row gap-2.5 pt-2">
+              <button
+                type="button"
+                onClick={handleSyncAllExistingPhotos}
+                disabled={syncingAllPhotos}
+                className="flex-1 bg-amber-500 hover:bg-amber-600 text-slate-950 font-display font-black text-xs uppercase tracking-wider py-2.5 px-4 rounded-lg flex items-center justify-center space-x-2 transition-all cursor-pointer shadow-sm disabled:opacity-50"
+              >
+                {syncingAllPhotos ? (
+                  <>
+                    <Loader2 className="h-4 w-4 animate-spin" />
+                    <span>Migrating All Photos to Drive...</span>
+                  </>
+                ) : (
+                  <>
+                    <HardDrive className="h-4 w-4" />
+                    <span>Sync All Database Photos to Drive</span>
+                  </>
+                )}
+              </button>
+              <button
+                type="button"
+                onClick={() => setShowDriveModal(false)}
+                className="px-4 py-2.5 bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-mono text-xs uppercase font-bold rounded-lg cursor-pointer transition-all"
+              >
+                Close
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
     </div>
   );
 }

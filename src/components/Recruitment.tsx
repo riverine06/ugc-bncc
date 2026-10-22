@@ -25,6 +25,8 @@ import {
   Award,
   Compass,
   Loader2,
+  Search,
+  X,
 } from "lucide-react";
 import { BNCCRank, Camp, ApplicationCampParticipation } from "../types";
 import { generateId, createDocument, subscribeToCollection } from "../firebaseService";
@@ -67,6 +69,8 @@ export default function Recruitment() {
   // Admin-registered Camps & Applicant Selections
   const [availableCamps, setAvailableCamps] = React.useState<Camp[]>([]);
   const [selectedCamps, setSelectedCamps] = React.useState<Record<string, ApplicationCampParticipation>>({});
+  const [campSearchQuery, setCampSearchQuery] = React.useState<string>("");
+  const [showOnlySelectedCamps, setShowOnlySelectedCamps] = React.useState<boolean>(false);
 
   React.useEffect(() => {
     const unsub = subscribeToCollection<Camp>("camps", (data) => {
@@ -74,6 +78,37 @@ export default function Recruitment() {
     });
     return () => unsub();
   }, []);
+
+  const filteredCamps = React.useMemo(() => {
+    let list = availableCamps;
+    if (showOnlySelectedCamps) {
+      list = list.filter((c) => Boolean(selectedCamps[c.id]));
+    } else if (campSearchQuery.trim()) {
+      const q = campSearchQuery.toLowerCase().trim();
+      list = list.filter((c) => {
+        // Selected camps always stay in the list and pinned at the top
+        if (selectedCamps[c.id]) return true;
+        return (
+          c.name.toLowerCase().includes(q) ||
+          (c.location && c.location.toLowerCase().includes(q)) ||
+          (c.startDate && c.startDate.toLowerCase().includes(q)) ||
+          (c.endDate && c.endDate.toLowerCase().includes(q))
+        );
+      });
+    }
+
+    // Selected camps always stay at the top during application
+    return [...list].sort((a, b) => {
+      const aSelected = Boolean(selectedCamps[a.id]);
+      const bSelected = Boolean(selectedCamps[b.id]);
+      if (aSelected && !bSelected) return -1;
+      if (!aSelected && bSelected) return 1;
+      const dateA = a.startDate || "";
+      const dateB = b.startDate || "";
+      if (dateB !== dateA) return dateB.localeCompare(dateA);
+      return a.name.localeCompare(b.name);
+    });
+  }, [availableCamps, campSearchQuery, showOnlySelectedCamps, selectedCamps]);
 
   // Drag and Drop handlers
   const handleDrag = (e: React.DragEvent) => {
@@ -139,7 +174,9 @@ export default function Recruitment() {
       department: formData.department || "",
       session: formData.session || "",
       joiningYear: Number(formData.joiningYear || new Date().getFullYear()),
-      highestRank: formData.highestRank || "Recruit",
+      highestRank: formType === "cadet"
+        ? (formData.highestRank === "Recruit" || formData.highestRank === BNCCRank.RECRUIT || !formData.highestRank ? BNCCRank.CADET : formData.highestRank)
+        : (formData.highestRank || (formType === "recruit" ? "Recruit" : BNCCRank.CADET)),
       currentProfession: formData.currentProfession || "",
       currentOrganization: formData.currentOrganization || "",
       currentCity: formData.currentCity || "",
@@ -391,6 +428,7 @@ export default function Recruitment() {
                 setSelectedCamps({});
                 setSuccess(null);
                 setError(null);
+                setFormData((prev) => ({ ...prev, highestRank: "Recruit" }));
               }}
               className={`flex-1 text-center py-2 sm:py-2.5 px-1 sm:px-2 rounded transition-all cursor-pointer font-bold whitespace-nowrap ${
                 formType === "recruit"
@@ -407,6 +445,10 @@ export default function Recruitment() {
                 setSelectedCamps({});
                 setSuccess(null);
                 setError(null);
+                setFormData((prev) => ({
+                  ...prev,
+                  highestRank: prev.highestRank === "Recruit" || prev.highestRank === BNCCRank.RECRUIT ? BNCCRank.CADET : prev.highestRank,
+                }));
               }}
               className={`flex-1 text-center py-2 sm:py-2.5 px-1 sm:px-2 rounded transition-all cursor-pointer font-bold whitespace-nowrap ${
                 formType === "cadet"
@@ -797,7 +839,6 @@ export default function Recruitment() {
                       onChange={(e) => setFormData({ ...formData, highestRank: e.target.value })}
                       className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded py-2 px-3 w-full text-slate-700 dark:text-slate-300 focus:outline-none font-mono"
                     >
-                      <option value={BNCCRank.RECRUIT}>Recruit</option>
                       <option value={BNCCRank.CADET}>Cadet</option>
                       <option value={BNCCRank.LANCE_CORPORAL}>Lance Corporal</option>
                       <option value={BNCCRank.CORPORAL}>Corporal</option>
@@ -986,36 +1027,114 @@ export default function Recruitment() {
               <motion.div
                 initial={{ opacity: 0, y: 10 }}
                 animate={{ opacity: 1, y: 0 }}
-                className="bg-slate-50 dark:bg-slate-950 p-4 rounded border border-slate-200 dark:border-slate-800 space-y-4"
+                className="bg-slate-50 dark:bg-slate-950 p-4 rounded-xl border border-slate-200 dark:border-slate-800 space-y-3 shadow-xs"
               >
-                <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2">
-                  <span className="font-mono text-[9px] text-amber-500 dark:text-amber-400 uppercase block font-bold">
-                    // CAMP PARTICIPATION CHECKBOXES
-                  </span>
-                  <span className="font-mono text-[9px] text-slate-400 font-bold uppercase">
-                    {Object.keys(selectedCamps).length} Selected
-                  </span>
+                <div className="flex items-center justify-between border-b border-slate-200 dark:border-slate-800 pb-2.5">
+                  <div>
+                    <span className="font-mono text-[9px] text-amber-500 dark:text-amber-400 uppercase block font-bold tracking-wider">
+                      // CAMP PARTICIPATION CHECKBOXES
+                    </span>
+                    <span className="text-[10px] text-slate-500 font-mono">
+                      Official platoon campout & training history
+                    </span>
+                  </div>
+
+                  <div className="flex items-center space-x-2">
+                    {Object.keys(selectedCamps).length > 0 && (
+                      <button
+                        type="button"
+                        onClick={() => setShowOnlySelectedCamps(!showOnlySelectedCamps)}
+                        className={`text-[9px] font-mono px-2 py-0.5 rounded font-bold uppercase transition-colors cursor-pointer border ${
+                          showOnlySelectedCamps
+                            ? "bg-amber-500 text-slate-950 border-amber-500"
+                            : "bg-amber-500/10 text-amber-600 dark:text-amber-400 border-amber-500/30 hover:bg-amber-500/20"
+                        }`}
+                      >
+                        {showOnlySelectedCamps ? "Show All" : "Selected Only"}
+                      </button>
+                    )}
+                    <span className="font-mono text-[9px] text-amber-600 dark:text-amber-400 bg-amber-500/10 dark:bg-amber-500/15 border border-amber-500/30 px-2 py-0.5 rounded font-bold uppercase">
+                      {Object.keys(selectedCamps).length} Selected
+                    </span>
+                  </div>
                 </div>
 
                 <p className="text-xs text-slate-600 dark:text-slate-400 font-mono">
                   Select registered camps you participated in and specify your assigned role and achievements for each camp:
                 </p>
 
+                {/* Small Search Bar at the Top for easy search */}
+                <div className="relative">
+                  <Search className="absolute left-3 top-2.5 h-3.5 w-3.5 text-slate-400 pointer-events-none" />
+                  <input
+                    type="text"
+                    placeholder="Search camps by name, venue, or year..."
+                    value={campSearchQuery}
+                    onChange={(e) => setCampSearchQuery(e.target.value)}
+                    className="w-full bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg py-2 pl-9 pr-8 text-xs text-slate-900 dark:text-slate-100 placeholder:text-slate-400 focus:outline-none focus:border-amber-500 font-mono transition-colors"
+                  />
+                  {campSearchQuery && (
+                    <button
+                      type="button"
+                      onClick={() => setCampSearchQuery("")}
+                      className="absolute right-2.5 top-2.5 text-slate-400 hover:text-slate-600 dark:hover:text-slate-200 p-0.5 cursor-pointer"
+                      title="Clear search"
+                    >
+                      <X className="h-3.5 w-3.5" />
+                    </button>
+                  )}
+                </div>
+
+                {campSearchQuery && (
+                  <div className="flex items-center justify-between text-[10px] font-mono text-slate-500 px-1">
+                    <span>
+                      Found {filteredCamps.length} of {availableCamps.length} camps
+                    </span>
+                    <button
+                      type="button"
+                      onClick={() => setCampSearchQuery("")}
+                      className="text-amber-500 hover:underline cursor-pointer"
+                    >
+                      Reset search
+                    </button>
+                  </div>
+                )}
+
                 {availableCamps.length === 0 ? (
-                  <div className="p-3 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded text-slate-500 text-xs font-mono text-center">
+                  <div className="p-4 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-500 text-xs font-mono text-center">
                     No registered camp records found in the official database.
                   </div>
+                ) : filteredCamps.length === 0 ? (
+                  <div className="p-6 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg text-slate-500 text-xs font-mono text-center space-y-1.5">
+                    <p className="font-bold text-slate-700 dark:text-slate-300">
+                      No camps match "{campSearchQuery}"
+                    </p>
+                    <p className="text-[11px] text-slate-400">
+                      Try searching with another keyword or year
+                    </p>
+                    <button
+                      type="button"
+                      onClick={() => {
+                        setCampSearchQuery("");
+                        setShowOnlySelectedCamps(false);
+                      }}
+                      className="text-[10px] text-amber-500 hover:underline uppercase font-bold cursor-pointer"
+                    >
+                      Clear search & filters
+                    </button>
+                  </div>
                 ) : (
-                  <div className="space-y-3">
-                    {availableCamps.map((camp) => {
+                  /* Scrollable Camps Container */
+                  <div className="space-y-3 max-h-[340px] sm:max-h-[380px] overflow-y-auto pr-1.5 scrollbar-thin scrollbar-thumb-slate-300 dark:scrollbar-thumb-slate-700 hover:scrollbar-thumb-amber-500/50">
+                    {filteredCamps.map((camp) => {
                       const isSelected = !!selectedCamps[camp.id];
                       return (
                         <div
                           key={camp.id}
-                          className={`p-3.5 rounded border transition-colors ${
+                          className={`p-3.5 rounded-lg border transition-colors ${
                             isSelected
-                              ? "bg-amber-500/5 dark:bg-amber-500/10 border-amber-500/50"
-                              : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800"
+                              ? "bg-amber-500/5 dark:bg-amber-500/10 border-amber-500/50 ring-1 ring-amber-500/20"
+                              : "bg-white dark:bg-slate-900 border-slate-200 dark:border-slate-800 hover:border-slate-300 dark:hover:border-slate-700"
                           }`}
                         >
                           <label className="flex items-start space-x-3 cursor-pointer">
@@ -1043,11 +1162,18 @@ export default function Recruitment() {
                               }}
                               className="mt-1 rounded border-slate-300 dark:border-slate-700 text-amber-500 focus:ring-amber-500 h-4 w-4 cursor-pointer"
                             />
-                            <div className="flex-1">
-                              <span className="font-display font-bold text-xs text-slate-900 dark:text-slate-100 block">
-                                {camp.name}
-                              </span>
-                              <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 block">
+                            <div className="flex-1 min-w-0">
+                              <div className="flex items-center justify-between gap-2 flex-wrap">
+                                <span className="font-display font-bold text-xs text-slate-900 dark:text-slate-100 block break-words">
+                                  {camp.name}
+                                </span>
+                                {isSelected && (
+                                  <span className="inline-flex items-center text-[9px] font-mono font-bold uppercase tracking-wider text-amber-600 dark:text-amber-400 bg-amber-500/15 border border-amber-500/30 px-1.5 py-0.5 rounded">
+                                    ★ Selected (Stay at Top)
+                                  </span>
+                                )}
+                              </div>
+                              <span className="font-mono text-[10px] text-slate-500 dark:text-slate-400 block break-words mt-0.5">
                                 Venue: {camp.location}
                                 {camp.startDate || camp.endDate
                                   ? ` | Dates: ${

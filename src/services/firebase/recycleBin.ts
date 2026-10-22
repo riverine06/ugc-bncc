@@ -4,7 +4,9 @@ import {
   getDoc,
   getDocs,
   setDoc,
-  deleteDoc
+  deleteDoc,
+  query,
+  where
 } from "firebase/firestore";
 import { db, handleFirestoreError, OperationType } from "../../firebase";
 import { TrashItem } from "../../types";
@@ -40,9 +42,10 @@ export async function softDeleteRecord(
     // 2. Delete original document
     await deleteDoc(doc(db, collectionName, recordId));
 
-    // 3. If deleting a cadet/member, soft-delete all related achievements as well
+    // 3. If deleting a cadet/member, soft-delete all related achievements and linked application records
     if (collectionName === "cadets" || collectionName === "members") {
       await removeCadetAchievements(recordId, true, userEmail, userId);
+      await removeLinkedApplications(recordId, data, true, userEmail, userId);
     }
 
     // 4. Log Audit Activity
@@ -58,6 +61,75 @@ export async function softDeleteRecord(
     return trashId;
   } catch (error) {
     handleFirestoreError(error, OperationType.DELETE, path);
+  }
+}
+
+/**
+ * Deletes or soft-deletes any application dossier linked to a decommissioned cadet record
+ */
+async function removeLinkedApplications(
+  cadetId: string,
+  cadetData: any,
+  softDelete: boolean = true,
+  userEmail: string,
+  userId: string
+): Promise<void> {
+  try {
+    const appsToProcess = new Map<string, any>();
+
+    // 1. Match by cadetId field
+    const q1 = query(collection(db, "applications"), where("cadetId", "==", cadetId));
+    const snap1 = await getDocs(q1);
+    snap1.forEach((d) => appsToProcess.set(d.id, { ...d.data(), id: d.id }));
+
+    // 2. Match by linkedCadetId field
+    const q2 = query(collection(db, "applications"), where("linkedCadetId", "==", cadetId));
+    const snap2 = await getDocs(q2);
+    snap2.forEach((d) => appsToProcess.set(d.id, { ...d.data(), id: d.id }));
+
+    // 3. Match by direct applicationId stored on cadet document
+    if (cadetData?.applicationId && !appsToProcess.has(cadetData.applicationId)) {
+      try {
+        const appDoc = await getDoc(doc(db, "applications", cadetData.applicationId));
+        if (appDoc.exists()) {
+          appsToProcess.set(appDoc.id, { ...appDoc.data(), id: appDoc.id });
+        }
+      } catch {}
+    }
+
+    // 4. Match by cadet email if present
+    const cleanEmail = cadetData?.email?.toLowerCase()?.trim();
+    if (cleanEmail) {
+      const q3 = query(collection(db, "applications"), where("email", "==", cleanEmail));
+      const snap3 = await getDocs(q3);
+      snap3.forEach((d) => appsToProcess.set(d.id, { ...d.data(), id: d.id }));
+    }
+
+    for (const [appId, appData] of appsToProcess.entries()) {
+      if (softDelete) {
+        const trashId = generateId("tr");
+        const trashItem: TrashItem = {
+          id: trashId,
+          type: "applications" as any,
+          title: `Admission Application: ${appData.fullName || "Cadet"} (${cadetId})`,
+          deletedAt: new Date().toISOString(),
+          data: { ...appData, id: appId, cadetId, linkedCadetId: cadetId }
+        };
+        await setDoc(doc(db, "trash", trashId), trashItem);
+      }
+      await deleteDoc(doc(db, "applications", appId));
+
+      await logActivity(
+        userId,
+        userEmail,
+        "Cascade Delete Application",
+        "applications",
+        appId,
+        `Deleted linked application for decommissioned cadet dossier ${cadetId} ("${appData.fullName || appId}")`
+      );
+    }
+  } catch (err) {
+    console.warn(`[RecycleBin] Error removing linked applications for cadet ${cadetId}:`, err);
   }
 }
 
@@ -88,7 +160,7 @@ export async function restoreRecordFromTrash(
     // 2. Remove from Trash
     await deleteDoc(trashDocRef);
 
-    // 3. If restoring a cadet, also restore any soft-deleted achievements belonging to this cadet
+    // 3. If restoring a cadet, also restore any soft-deleted achievements and linked applications belonging to this cadet
     if ((type as string) === "cadets" || (type as string) === "cadet" || (type as string) === "members") {
       try {
         const trashSnapAll = await getDocs(collection(db, "trash"));
@@ -99,10 +171,20 @@ export async function restoreRecordFromTrash(
             if (achData.memberId === originalId || achData.recipientId === originalId || achData.cadetId === originalId) {
               await restoreRecordFromTrash(trDoc.id, userEmail, userId).catch(() => {});
             }
+          } else if (item.type === "applications" && item.data) {
+            const appData = item.data;
+            if (
+              appData.cadetId === originalId ||
+              appData.linkedCadetId === originalId ||
+              (data.applicationId && appData.id === data.applicationId) ||
+              (data.email && appData.email && appData.email.toLowerCase().trim() === data.email.toLowerCase().trim())
+            ) {
+              await restoreRecordFromTrash(trDoc.id, userEmail, userId).catch(() => {});
+            }
           }
         }
       } catch (err) {
-        console.warn("Failed restoring cadet achievements from trash:", err);
+        console.warn("Failed restoring cadet achievements/applications from trash:", err);
       }
     }
 
@@ -146,7 +228,7 @@ export async function permanentPurgeRecord(
     // Always unconditionally delete from Firestore trash collection
     await deleteDoc(trashDocRef);
 
-    // If purging a cadet, also purge any related achievement trash items
+    // If purging a cadet, also purge any related achievement and application trash items
     if (
       trashItem &&
       ((trashItem.type as string) === "cadets" ||
@@ -164,10 +246,15 @@ export async function permanentPurgeRecord(
               if (achData.memberId === cadetId || achData.recipientId === cadetId || achData.cadetId === cadetId) {
                 await deleteDoc(doc(db, "trash", trDoc.id)).catch(() => {});
               }
+            } else if (item.type === "applications" && item.data) {
+              const appData = item.data;
+              if (appData.cadetId === cadetId || appData.linkedCadetId === cadetId) {
+                await deleteDoc(doc(db, "trash", trDoc.id)).catch(() => {});
+              }
             }
           }
         } catch (e) {
-          console.warn("Failed purging cadet related achievement trash items:", e);
+          console.warn("Failed purging cadet related achievement/application trash items:", e);
         }
       }
     }

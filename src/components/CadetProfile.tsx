@@ -45,6 +45,7 @@ import {
   softDeleteRecord,
   generateId
 } from "../firebaseService";
+import { uploadFileToStorage } from "../firebase";
 import SEO from "./SEO";
 import { generatePlatoonBiography } from "../utils/biographyGenerator";
 
@@ -1760,14 +1761,34 @@ export default function CadetProfile({ memberId, onBack, currentUser }: CadetPro
                     accept="image/*"
                     className="hidden"
                     disabled={photoUploading}
-                    onChange={(e) => {
+                    onChange={async (e) => {
                       const file = e.target.files?.[0];
                       if (file) {
+                        setPhotoUploading(true);
+                        try {
+                          const cleanId = (member.id || "cadet").replace(/[^a-zA-Z0-9_-]/g, "_");
+                          const cleanName = (member.fullName || "photo").replace(/[^a-zA-Z0-9_-]/g, "_");
+                          const targetName = `${cleanId}_${cleanName}.jpg`;
+                          const targetFolder = member.status === MemberStatus.ALUMNI 
+                            ? "alumni" 
+                            : (member.status === MemberStatus.PLATOON_OFFICER || member.status === MemberStatus.FORMER_PUO || member.rank === BNCCRank.PLATOON_UNDER_OFFICER)
+                              ? "puo"
+                              : "active_cadets";
+                          const driveUrl = await uploadFileToStorage(file, targetFolder, targetName);
+                          if (driveUrl && driveUrl.startsWith("http")) {
+                            await handleChangePhoto(driveUrl);
+                            return;
+                          }
+                        } catch (driveErr) {
+                          console.warn("[CadetProfile] Google Drive upload failed, falling back to local compressed photo:", driveErr);
+                        }
+
                         const reader = new FileReader();
                         reader.onloadend = () => {
                           handleChangePhoto(reader.result as string);
                         };
                         reader.readAsDataURL(file);
+                        setPhotoUploading(false);
                       }
                     }}
                   />

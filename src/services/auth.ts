@@ -77,10 +77,56 @@ export const WORKSPACE_SCOPES: readonly string[] = Object.freeze([
   "https://www.googleapis.com/auth/drive.file"
 ]);
 
-// Cache the Google OAuth access token strictly in memory (never in localStorage/sessionStorage)
-let cachedGoogleAccessToken: string | null = null;
+const SESSION_DRIVE_TOKEN_KEY = "ugc_bncc_drive_oauth_token";
+
+function readSessionToken(): string | null {
+  try {
+    if (typeof window !== "undefined") {
+      const fromSession = window.sessionStorage?.getItem(SESSION_DRIVE_TOKEN_KEY);
+      if (fromSession) return fromSession;
+      const fromLocal = window.localStorage?.getItem(SESSION_DRIVE_TOKEN_KEY);
+      if (fromLocal) return fromLocal;
+    }
+  } catch (e) {
+    // ignore
+  }
+  return null;
+}
+
+function writeSessionToken(token: string | null): void {
+  try {
+    if (typeof window !== "undefined") {
+      if (token) {
+        window.sessionStorage?.setItem(SESSION_DRIVE_TOKEN_KEY, token);
+        window.localStorage?.setItem(SESSION_DRIVE_TOKEN_KEY, token);
+        fetch("/api/drive/session-token", {
+          method: "POST",
+          headers: { "Content-Type": "application/json" },
+          body: JSON.stringify({ token }),
+        }).catch(() => {});
+      } else {
+        window.sessionStorage?.removeItem(SESSION_DRIVE_TOKEN_KEY);
+        window.localStorage?.removeItem(SESSION_DRIVE_TOKEN_KEY);
+      }
+    }
+  } catch (e) {
+    // ignore
+  }
+}
+
+// Cache the Google OAuth access token with localStorage/sessionStorage persistence
+let cachedGoogleAccessToken: string | null = readSessionToken();
 let isSigningInWithGoogle = false;
 let authListenerInitialized = false;
+
+// If we already had a token from previous session, inform server immediately
+if (cachedGoogleAccessToken && typeof window !== "undefined") {
+  fetch("/api/drive/session-token", {
+    method: "POST",
+    headers: { "Content-Type": "application/json" },
+    body: JSON.stringify({ token: cachedGoogleAccessToken }),
+  }).catch(() => {});
+}
 
 function ensureAuthListener() {
   if (!authListenerInitialized && auth) {
@@ -88,6 +134,7 @@ function ensureAuthListener() {
     onAuthStateChanged(auth, (user) => {
       if (!user && !isSigningInWithGoogle) {
         cachedGoogleAccessToken = null;
+        writeSessionToken(null);
       }
     });
   }
@@ -95,15 +142,24 @@ function ensureAuthListener() {
 
 export function setGoogleAccessToken(token: string | null): void {
   cachedGoogleAccessToken = token;
+  writeSessionToken(token);
 }
 
 export function getGoogleAccessToken(): string | null {
+  if (!cachedGoogleAccessToken) {
+    cachedGoogleAccessToken = readSessionToken();
+  }
   return cachedGoogleAccessToken;
 }
 
+export function isGoogleDriveConnected(): boolean {
+  return Boolean(getGoogleAccessToken());
+}
+
 export async function ensureGoogleDriveAccessToken(): Promise<string | null> {
-  if (cachedGoogleAccessToken) {
-    return cachedGoogleAccessToken;
+  const token = getGoogleAccessToken();
+  if (token) {
+    return token;
   }
   return null;
 }
@@ -125,7 +181,7 @@ export const authService = {
       const result = await signInWithPopup(auth, provider);
       const credential = GoogleAuthProvider.credentialFromResult(result);
       if (credential?.accessToken) {
-        cachedGoogleAccessToken = credential.accessToken;
+        setGoogleAccessToken(credential.accessToken);
       }
       return result.user;
     } finally {
@@ -143,20 +199,20 @@ export const authService = {
       const result = await signInWithPopup(auth, provider);
       const credential = GoogleAuthProvider.credentialFromResult(result);
       if (credential?.accessToken) {
-        cachedGoogleAccessToken = credential.accessToken;
+        setGoogleAccessToken(credential.accessToken);
       }
-      return cachedGoogleAccessToken;
+      return getGoogleAccessToken();
     } finally {
       isSigningInWithGoogle = false;
     }
   },
 
   getAccessToken: (): string | null => {
-    return cachedGoogleAccessToken;
+    return getGoogleAccessToken();
   },
 
   setAccessToken: (token: string | null): void => {
-    cachedGoogleAccessToken = token;
+    setGoogleAccessToken(token);
   },
 
   signInWithCredentials: async (email: string, pass: string): Promise<FirebaseUser> => {

@@ -97,6 +97,15 @@ export const uploadFileToStorage = async (
   return uploadFile(file, folder, filename, onProgress);
 };
 
+export const uploadPhotoSourceToStorage = async (
+  photoSource: string | File | Blob,
+  folder: string,
+  filename?: string
+): Promise<string> => {
+  const { uploadPhotoSource } = await import("./services/storageService");
+  return uploadPhotoSource(photoSource, folder, filename);
+};
+
 export const deleteFileFromStorage = async (url: string): Promise<void> => {
   const { deleteFile } = await import("./services/storageService");
   return deleteFile(url);

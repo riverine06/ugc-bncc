@@ -3,11 +3,13 @@ import {
   Check, X, Shield, Clock, FileSpreadsheet, Search, ArrowUpDown, 
   ChevronLeft, ChevronRight, Copy, AlertTriangle, AlertCircle, XCircle, Trash2,
   Download, Image as ImageIcon, ZoomIn, CheckSquare, Eye, FileText, ExternalLink, User, Mail, Phone, MapPin, Award, Tent, Calendar,
-  Paperclip, File, Home, RotateCcw
+  Paperclip, File, Home, RotateCcw,
+  Cloud, HardDrive, Loader2
 } from "lucide-react";
 import { PlatoonApplication, Member, BNCCRank, MemberStatus } from "../../types";
 import { updateDocument, createDocument, deleteDocument, softDeleteRecord, generateId } from "../../firebaseService";
-import { auth } from "../../firebase";
+import { auth, uploadFileToStorage, uploadPhotoSourceToStorage } from "../../firebase";
+import { authService, isGoogleDriveConnected } from "../../services/auth";
 
 interface AdmissionsInboxProps {
   applications: PlatoonApplication[];
@@ -41,6 +43,82 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
   const [previewImage, setPreviewImage] = React.useState<{ url: string; name: string } | null>(null);
   const [detailedApp, setDetailedApp] = React.useState<PlatoonApplication | null>(null);
 
+  // Google Drive Integration State
+  const [driveConnected, setDriveConnected] = React.useState<boolean>(isGoogleDriveConnected());
+  const [connectingDrive, setConnectingDrive] = React.useState<boolean>(false);
+  const [syncingDriveId, setSyncingDriveId] = React.useState<string | null>(null);
+
+  React.useEffect(() => {
+    const checkDrive = () => setDriveConnected(isGoogleDriveConnected());
+    window.addEventListener("focus", checkDrive);
+    return () => window.removeEventListener("focus", checkDrive);
+  }, []);
+
+  const handleConnectDrive = async () => {
+    setConnectingDrive(true);
+    try {
+      const token = await authService.requestGoogleDriveAuthorization();
+      if (token) {
+        setDriveConnected(true);
+        showToast("Google Drive connected! Approved cadet photos will now sync directly to My Drive > UGC BNCC > Public > Profiles", "success");
+      } else {
+        showToast("Google Drive authorization was not granted.", "error");
+      }
+    } catch (err: any) {
+      showToast(`Drive connection note: ${err?.message || "Popup closed or cancelled"}`, "error");
+    } finally {
+      setConnectingDrive(false);
+    }
+  };
+
+  const handleSyncPhotoToDrive = async (targetApp: PlatoonApplication) => {
+    if (!targetApp.photoUrl) {
+      showToast("No photograph attached to this application.", "error");
+      return;
+    }
+    setSyncingDriveId(targetApp.id);
+    try {
+      // Determine related folder: Active Cadets, Alumni, or PUO
+      let targetFolder = "active_cadets";
+      let folderLabel = "Active Cadets";
+      if (targetApp.type === "Alumni") {
+        targetFolder = "alumni";
+        folderLabel = "Alumni";
+      } else if (targetApp.highestRank && targetApp.highestRank.includes("PUO")) {
+        targetFolder = "puo";
+        folderLabel = "PUO";
+      }
+
+      const cleanName = (targetApp.fullName || "member").replace(/[^a-zA-Z0-9_-]/g, "_");
+      const cleanId = (targetApp.cadetId || targetApp.id).replace(/[^a-zA-Z0-9_-]/g, "_");
+      const targetFilename = `${cleanId}_${cleanName}.jpg`;
+
+      const driveUrl = await uploadPhotoSourceToStorage(targetApp.photoUrl, targetFolder, targetFilename);
+      if (driveUrl && driveUrl.startsWith("http")) {
+        await updateDocument("applications", targetApp.id, { photoUrl: driveUrl });
+        if (targetApp.cadetId) {
+          try {
+            await updateDocument("cadets", targetApp.cadetId, { photoUrl: driveUrl });
+          } catch (cadetErr) {
+            console.warn("Could not update cadet document with Drive URL:", cadetErr);
+          }
+        }
+        setLocalApplications((prev) =>
+          prev.map((a) => (a.id === targetApp.id ? { ...a, photoUrl: driveUrl } : a))
+        );
+        if (detailedApp && detailedApp.id === targetApp.id) {
+          setDetailedApp({ ...detailedApp, photoUrl: driveUrl });
+        }
+        setDriveConnected(true);
+        showToast(`Photo stored in Google Drive: "${targetFilename}" in My Drive > UGC BNCC > Public > Profiles > ${folderLabel}!`, "success");
+      }
+    } catch (err: any) {
+      showToast(`Drive upload failed: ${err.message || "Please check Google Drive connection"}`, "error");
+    } finally {
+      setSyncingDriveId(null);
+    }
+  };
+
   // Filters, search, pagination, sorting, selections
   const [searchTerm, setSearchTerm] = React.useState("");
   const [statusFilter, setStatusFilter] = React.useState("Pending");
@@ -65,6 +143,9 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
 
   const handleProcess = async (appId: string, status: "Approved" | "Rejected", approvedCadetId?: string) => {
     setProcessingId(appId);
+    let finalPhotoUrl = "";
+    let driveUploadNote = "";
+    let assignedCadetId: string | undefined = undefined;
     try {
       const app = localApplications.find((a) => a.id === appId);
 
@@ -73,6 +154,7 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
           throw new Error("A valid Cadet ID is required for approval.");
         }
         const memberId = approvedCadetId.trim().toUpperCase();
+        assignedCadetId = memberId;
 
         const { collection, query, where, getDocs } = await import("firebase/firestore");
         const { db } = await import("../../firebase");
@@ -108,18 +190,56 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
         let rank: BNCCRank = BNCCRank.CADET;
         if (app.type === "Recruit") {
           rank = BNCCRank.RECRUIT;
-        } else if (app.highestRank) {
+        } else if (app.highestRank && app.highestRank !== BNCCRank.RECRUIT) {
           rank = app.highestRank;
+        } else if (app.type === "Cadet") {
+          rank = BNCCRank.CADET;
         }
 
         // Determine correct member status
         const memberStatus = app.type === "Alumni" ? MemberStatus.ALUMNI : MemberStatus.ACTIVE_CADET;
 
+        // Determine related folder: Active Cadets, Alumni, or PUO
+        let folderCategory = "active_cadets";
+        let folderDisplayName = "Active Cadets";
+        if (app.type === "Alumni") {
+          folderCategory = "alumni";
+          folderDisplayName = "Alumni";
+        } else if (
+          rank === BNCCRank.PLATOON_UNDER_OFFICER ||
+          (app.highestRank && app.highestRank.includes("PUO"))
+        ) {
+          folderCategory = "puo";
+          folderDisplayName = "PUO";
+        }
+
+        // Auto upload photo to related Google Drive folder with Cadet ID & Name
+        finalPhotoUrl = app.photoUrl || "";
+        driveUploadNote = "";
+
+        if (finalPhotoUrl) {
+          try {
+            const cleanName = (app.fullName || "cadet").replace(/[^a-zA-Z0-9_-]/g, "_");
+            const cleanId = memberId.replace(/[^a-zA-Z0-9_-]/g, "_");
+            const targetFilename = `${cleanId}_${cleanName}.jpg`;
+
+            const driveUrl = await uploadPhotoSourceToStorage(finalPhotoUrl, folderCategory, targetFilename);
+            if (driveUrl && driveUrl.startsWith("http")) {
+              finalPhotoUrl = driveUrl;
+              driveUploadNote = `Photo auto-uploaded to Google Drive (My Drive > UGC BNCC > Public > Profiles > ${folderDisplayName} as "${targetFilename}").`;
+              setDriveConnected(true);
+            }
+          } catch (driveErr: any) {
+            console.warn("[AdmissionsInbox] Google Drive auto-upload during approval skipped:", driveErr);
+            driveUploadNote = `Photo preserved in database (${driveErr?.message || "Google Drive disconnected"}).`;
+          }
+        }
+
         const newMember: Member = {
           id: memberId,
           userId: null,
           fullName: app.fullName,
-          photoUrl: app.photoUrl || "",
+          photoUrl: finalPhotoUrl,
           rank: rank,
           department: app.department,
           session: app.session,
@@ -140,6 +260,7 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
           attachmentName: app.attachmentName || "",
           attachmentSize: app.attachmentSize || 0,
           attachmentType: app.attachmentType || "",
+          applicationId: appId,
         };
 
         // Create the cadet document
@@ -196,11 +317,23 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
         }
       }
 
-      await updateDocument("applications", appId, { status });
+      await updateDocument("applications", appId, { 
+        status, 
+        ...(assignedCadetId ? { cadetId: assignedCadetId, linkedCadetId: assignedCadetId } : {}),
+        ...(finalPhotoUrl ? { photoUrl: finalPhotoUrl } : {}) 
+      });
       setLocalApplications((prev) =>
-        prev.map((a) => (a.id === appId ? { ...a, status } : a))
+        prev.map((a) => (a.id === appId ? { 
+          ...a, 
+          status, 
+          ...(assignedCadetId ? { cadetId: assignedCadetId, linkedCadetId: assignedCadetId } : {}),
+          ...(finalPhotoUrl ? { photoUrl: finalPhotoUrl } : {}) 
+        } : a))
       );
-      showToast(`Application successfully ${status}!`, "success");
+      showToast(
+        `Application successfully ${status}! ${driveUploadNote ? " " + driveUploadNote : ""}`, 
+        "success"
+      );
       setSelectedIds((prev) => prev.filter((id) => id !== appId));
       onRefresh();
     } catch (err: any) {
@@ -687,6 +820,30 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          {/* Google Drive Status & Connect */}
+          {driveConnected ? (
+            <div className="flex items-center space-x-1.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold">
+              <Cloud className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+              <span>Drive: <span className="text-emerald-600 dark:text-emerald-300">Connected</span></span>
+              <span className="hidden xl:inline text-[9px] text-emerald-600/70 font-normal ml-1">(&gt; UGC BNCC &gt; Public &gt; Profiles)</span>
+            </div>
+          ) : (
+            <button
+              type="button"
+              onClick={handleConnectDrive}
+              disabled={connectingDrive}
+              className="flex items-center space-x-1.5 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-300 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold transition cursor-pointer"
+              title="Connect Google Drive so approved cadet photos sync directly into Google Drive"
+            >
+              {connectingDrive ? (
+                <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-500 shrink-0" />
+              ) : (
+                <Cloud className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+              )}
+              <span>{connectingDrive ? "Connecting..." : "Connect Google Drive"}</span>
+            </button>
+          )}
+
           {selectedIds.length > 0 && (
             <>
               <button
@@ -947,6 +1104,15 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
                         <span className="inline-block bg-amber-500/10 text-amber-500 font-mono text-[9px] px-1.5 py-0.5 rounded uppercase font-bold">
                           {app.type}
                         </span>
+                        {app.photoUrl && (app.photoUrl.includes("googleusercontent.com") || app.photoUrl.includes("drive.google.com")) ? (
+                          <span className="inline-flex items-center space-x-0.5 bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 font-mono text-[9px] px-1.5 py-0.5 rounded uppercase font-bold ml-1.5">
+                            <Cloud className="h-2.5 w-2.5 mr-0.5" /> Drive Photo
+                          </span>
+                        ) : app.photoUrl ? (
+                          <span className="inline-flex items-center space-x-0.5 bg-blue-500/15 text-blue-600 dark:text-blue-400 font-mono text-[9px] px-1.5 py-0.5 rounded uppercase font-bold ml-1.5">
+                            <HardDrive className="h-2.5 w-2.5 mr-0.5" /> DB Photo
+                          </span>
+                        ) : null}
                       </div>
                     </div>
 
@@ -1087,6 +1253,21 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
                   >
                     <Trash2 className="h-3.5 w-3.5" />
                   </button>
+                  {app.status === "Approved" && app.photoUrl && !app.photoUrl.includes("drive.google.com") && !app.photoUrl.includes("googleusercontent.com") && (
+                    <button
+                      onClick={() => handleSyncPhotoToDrive(app)}
+                      disabled={syncingDriveId === app.id}
+                      className="px-2.5 py-1.5 bg-emerald-500/15 hover:bg-emerald-500/25 border border-emerald-500/40 text-emerald-700 dark:text-emerald-400 font-mono font-bold uppercase rounded text-[10px] flex items-center space-x-1 cursor-pointer transition-colors"
+                      title="Upload and sync photo into Google Drive under My Drive > UGC BNCC > Public > Profiles"
+                    >
+                      {syncingDriveId === app.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin text-emerald-500" />
+                      ) : (
+                        <Cloud className="h-3.5 w-3.5 text-emerald-500" />
+                      )}
+                      <span>Sync to Drive</span>
+                    </button>
+                  )}
                   {app.status === "Pending" && (
                     <>
                       <button
@@ -1233,6 +1414,53 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
                 <p className="text-slate-400 text-[9px] mt-1 font-mono">
                   Format: UGC-YYYY-XXX (e.g. UGC-2018-001)
                 </p>
+              </div>
+
+              {/* Photo & Drive Sync Target Box */}
+              <div className="p-3 rounded-lg border bg-slate-50 dark:bg-slate-850 border-slate-200 dark:border-slate-800 space-y-2">
+                <div className="flex items-center space-x-3">
+                  {approvingApp.photoUrl ? (
+                    <div className="h-12 w-12 rounded-lg overflow-hidden border border-slate-300 dark:border-slate-700 bg-black/30 shrink-0">
+                      <img src={approvingApp.photoUrl} alt={approvingApp.fullName} className="h-full w-full object-cover" referrerPolicy="no-referrer" />
+                    </div>
+                  ) : (
+                    <div className="h-12 w-12 rounded-lg border border-slate-300 dark:border-slate-700 bg-slate-200 dark:bg-slate-800 flex items-center justify-center shrink-0 text-slate-400 font-mono text-[9px]">
+                      No Photo
+                    </div>
+                  )}
+
+                  <div className="min-w-0 flex-1">
+                    <div className="flex items-center justify-between">
+                      <span className="font-mono text-[9px] uppercase font-bold text-slate-500">Google Drive Storage</span>
+                      {!driveConnected && (
+                        <button
+                          type="button"
+                          onClick={handleConnectDrive}
+                          disabled={connectingDrive}
+                          className="text-[9px] font-mono text-amber-600 dark:text-amber-400 font-bold hover:underline cursor-pointer"
+                        >
+                          {connectingDrive ? "Connecting..." : "Connect Drive"}
+                        </button>
+                      )}
+                    </div>
+                    <p className="text-[10px] font-mono font-semibold mt-0.5">
+                      {driveConnected ? (
+                        <span className="text-emerald-600 dark:text-emerald-400 flex items-center space-x-1">
+                          <Cloud className="h-3 w-3 shrink-0" />
+                          <span className="truncate">Syncs as: {cadetIdInput.trim() || "ID"}_{approvingApp.fullName.replace(/[^a-zA-Z0-9_-]/g, "_")}.jpg</span>
+                        </span>
+                      ) : (
+                        <span className="text-amber-600 dark:text-amber-400 flex items-center space-x-1">
+                          <HardDrive className="h-3 w-3 shrink-0" />
+                          <span>Drive not connected (saves to database)</span>
+                        </span>
+                      )}
+                    </p>
+                    <p className="text-[8px] text-slate-400 font-mono mt-0.5 truncate">
+                      Target: My Drive &gt; UGC BNCC &gt; Public &gt; Profiles &gt; {approvingApp.type === "Alumni" ? "Alumni" : (approvingApp.highestRank?.includes("PUO") ? "PUO" : "Active Cadets")}
+                    </p>
+                  </div>
+                </div>
               </div>
             </div>
 
@@ -1417,14 +1645,34 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
                 </div>
 
                 {detailedApp.photoUrl && !detailedApp.photoUrl.includes("unsplash") && (
-                  <button
-                    onClick={() => downloadApplicantImage(detailedApp.photoUrl!, detailedApp.fullName)}
-                    className="p-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg text-xs font-mono font-bold flex items-center space-x-1.5 transition-colors cursor-pointer"
-                    title="Download Photo"
-                  >
-                    <Download className="h-4 w-4 text-emerald-500" />
-                    <span>Download Photo</span>
-                  </button>
+                  <div className="flex flex-wrap items-center gap-2 justify-center sm:justify-start">
+                    <button
+                      onClick={() => downloadApplicantImage(detailedApp.photoUrl!, detailedApp.fullName)}
+                      className="p-2 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-600 dark:text-slate-300 rounded-lg text-xs font-mono font-bold flex items-center space-x-1.5 transition-colors cursor-pointer"
+                      title="Download Photo"
+                    >
+                      <Download className="h-4 w-4 text-emerald-500" />
+                      <span>Download Photo</span>
+                    </button>
+
+                    <button
+                      onClick={() => handleSyncPhotoToDrive(detailedApp)}
+                      disabled={syncingDriveId === detailedApp.id}
+                      className="p-2 bg-emerald-50 hover:bg-emerald-100 dark:bg-emerald-950/40 dark:hover:bg-emerald-900/50 border border-emerald-300 dark:border-emerald-700 text-emerald-700 dark:text-emerald-300 rounded-lg text-xs font-mono font-bold flex items-center space-x-1.5 transition-colors cursor-pointer"
+                      title="Upload and sync photo into Google Drive: My Drive > UGC BNCC > Public > Profiles"
+                    >
+                      {syncingDriveId === detailedApp.id ? (
+                        <Loader2 className="h-4 w-4 text-emerald-500 animate-spin" />
+                      ) : (
+                        <Cloud className="h-4 w-4 text-emerald-500" />
+                      )}
+                      <span>
+                        {detailedApp.photoUrl.includes("googleusercontent.com") || detailedApp.photoUrl.includes("drive.google.com")
+                          ? "In Google Drive"
+                          : "Save to Drive"}
+                      </span>
+                    </button>
+                  </div>
                 )}
               </div>
 
