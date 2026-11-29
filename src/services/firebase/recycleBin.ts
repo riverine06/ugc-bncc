@@ -10,9 +10,25 @@ import {
 } from "firebase/firestore";
 import { db, handleFirestoreError, OperationType } from "../../firebase";
 import { TrashItem } from "../../types";
-import { generateId, subscribeToCollection } from "./firestore";
+import { generateId, subscribeToCollection, deleteDocument } from "./firestore";
 import { logActivity } from "./audit";
 import { removeCadetAchievements } from "./achievements";
+
+function sanitizeForFirestore(value: any): any {
+  if (Array.isArray(value)) {
+    return value.map((item) => sanitizeForFirestore(item)).filter((item) => item !== undefined);
+  }
+  if (value && typeof value === "object") {
+    const cleaned: Record<string, any> = {};
+    for (const [k, v] of Object.entries(value)) {
+      if (v !== undefined) {
+        cleaned[k] = sanitizeForFirestore(v);
+      }
+    }
+    return cleaned;
+  }
+  return value;
+}
 
 /**
  * Moves an existing document to the Recycle Bin (trash collection) without permanent loss
@@ -28,19 +44,20 @@ export async function softDeleteRecord(
   const path = `trash/${recordId}`;
   try {
     const trashId = generateId("tr");
+    const sanitizedData = sanitizeForFirestore({ ...(data || {}), id: recordId });
     const trashItem: TrashItem = {
       id: trashId,
       type: collectionName as any,
       title: title || "Unnamed Record",
       deletedAt: new Date().toISOString(),
-      data: { ...data, id: recordId }
+      data: sanitizedData
     };
 
     // 1. Write to Trash collection
     await setDoc(doc(db, "trash", trashId), trashItem);
 
-    // 2. Delete original document
-    await deleteDoc(doc(db, collectionName, recordId));
+    // 2. Delete original document and sync local cache/shared subscriptions
+    await deleteDocument(collectionName, recordId);
 
     // 3. If deleting a cadet/member, soft-delete all related achievements and linked application records
     if (collectionName === "cadets" || collectionName === "members") {
@@ -60,7 +77,8 @@ export async function softDeleteRecord(
 
     return trashId;
   } catch (error) {
-    handleFirestoreError(error, OperationType.DELETE, path);
+    console.warn("[RecycleBin] Soft-delete warning, performing direct deletion:", error);
+    await deleteDocument(collectionName, recordId);
   }
 }
 

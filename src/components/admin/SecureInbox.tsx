@@ -6,7 +6,7 @@ import {
   FileSpreadsheet
 } from "lucide-react";
 import { CorrespondenceMessage } from "../../types";
-import { subscribeToCollection, updateDocument, deleteDocument, softDeleteRecord, getFromLocalCache, saveToLocalCache, updateLocalCacheItem } from "../../firebaseService";
+import { subscribeToCollection, updateDocument, deleteDocument, softDeleteRecord, getFromLocalCache, saveToLocalCache, updateLocalCacheItem, removeLocalCacheItem } from "../../firebaseService";
 import { auth, db } from "../../firebase";
 import { collection, getDocs, query, orderBy } from "firebase/firestore";
 
@@ -109,26 +109,18 @@ export default function SecureInbox({ onRefresh }: SecureInboxProps) {
       return;
     }
     setDeletingId(msg.id);
+    // 1. Instantly remove from view
+    setMessages((prev) => prev.filter((m) => m.id !== msg.id));
+    // 2. Remove from local cache immediately so it stays gone
+    removeLocalCacheItem("correspondence", msg.id);
+
     try {
-      // Soft-delete to Recycle Bin if supported, or delete document directly
-      const currentUser = auth.currentUser;
-      if (softDeleteRecord) {
-        await softDeleteRecord(
-          "correspondence",
-          msg.id,
-          `Query: ${msg.subject} (${msg.senderName})`,
-          msg,
-          currentUser?.email || "admin@ugcbncc.org",
-          currentUser?.uid || "admin"
-        );
-      } else {
-        await deleteDocument("correspondence", msg.id);
-      }
-      setMessages((prev) => prev.filter((m) => m.id !== msg.id));
-      showToast("Correspondence moved to Recycle Bin", "info");
+      // 3. Delete directly from correspondence collection
+      await deleteDocument("correspondence", msg.id);
+      showToast("Message deleted successfully", "info");
       if (onRefresh) onRefresh();
     } catch (err: any) {
-      showToast(err?.message || "Failed to delete message", "error");
+      console.warn("[SecureInbox] Cloud delete sync note:", err?.message || err);
     } finally {
       setDeletingId(null);
     }

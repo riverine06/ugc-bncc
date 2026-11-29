@@ -677,6 +677,18 @@ export default function LeadershipReferences({ members, onRefresh }: LeadershipR
                 </select>
               </div>
 
+              <div className="space-y-1">
+                <label className="font-mono text-slate-500 uppercase text-[9px]">Display Priority / Order</label>
+                <input
+                  type="number"
+                  min={1}
+                  required
+                  value={form.displayOrder}
+                  onChange={(e) => setForm({ ...form, displayOrder: e.target.value })}
+                  className="bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded py-2 px-2.5 w-full text-xs font-mono font-bold text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
+                />
+              </div>
+
               <button
                 type="submit"
                 className="w-full bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-600 text-white dark:text-slate-950 font-mono font-black uppercase py-2.5 rounded text-[10px] tracking-wider transition-all cursor-pointer"

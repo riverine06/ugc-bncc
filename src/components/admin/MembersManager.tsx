@@ -5,12 +5,13 @@ import {
   ChevronLeft, ChevronRight, ChevronsLeft, ChevronsRight, FileSpreadsheet,
   Info, Sparkles, Eye, EyeOff, Copy, AlertTriangle, X,
   Award, History, UserCheck, Shield, Briefcase, Building2, Home,
-  Paperclip, File, ExternalLink, ZoomIn, Cloud, HardDrive, Loader2
+  Paperclip, File, ExternalLink, ZoomIn, Cloud, HardDrive, Loader2, Star
 } from "lucide-react";
-import { Member, BNCCRank, MemberStatus } from "../../types";
-import { createDocument, updateDocument, deleteDocument, softDeleteRecord, generateId } from "../../firebaseService";
+import { Member, BNCCRank, MemberStatus, User } from "../../types";
+import { createDocument, updateDocument, deleteDocument, softDeleteRecord, generateId, getSingleDocument } from "../../firebaseService";
 import { auth } from "../../firebase";
 import { processAndUploadDocument, processAndUploadImage } from "../../utils/imageUtils";
+import AlumniSpotlightModal from "../AlumniSpotlightModal";
 
 const CADET_RANKS: BNCCRank[] = [
   BNCCRank.RECRUIT,
@@ -25,6 +26,7 @@ interface MembersManagerProps {
   members: Member[];
   onRefresh: () => void;
   onDeleteMember: (id: string, name: string) => void;
+  currentUser?: User | null;
 }
 
 interface ToastMessage {
@@ -39,11 +41,14 @@ interface ConfirmConfig {
   onConfirm: () => void;
 }
 
-export default function MembersManager({ members, onRefresh, onDeleteMember }: MembersManagerProps) {
+export default function MembersManager({ members, onRefresh, onDeleteMember, currentUser }: MembersManagerProps) {
   const [searchTerm, setSearchTerm] = React.useState("");
   const [showAddForm, setShowAddForm] = React.useState(false);
   const [isSubmitting, setIsSubmitting] = React.useState(false);
   const [editingMember, setEditingMember] = React.useState<Member | null>(null);
+  const [showSpotlightModal, setShowSpotlightModal] = React.useState(false);
+  const [spotlightIds, setSpotlightIds] = React.useState<string[] | undefined>(undefined);
+  const [loadingSpotlight, setLoadingSpotlight] = React.useState(false);
 
   // Filter & Sort State
   const [statusFilter, setStatusFilter] = React.useState<string>("All");
@@ -917,6 +922,34 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
       (m.rank === BNCCRank.PLATOON_UNDER_OFFICER && m.status !== MemberStatus.PLATOON_OFFICER)
   );
 
+  const alumniPool = React.useMemo(
+    () =>
+      members.filter(
+        (m) => m.status === MemberStatus.ALUMNI || m.status === MemberStatus.FORMER_PUO
+      ),
+    [members]
+  );
+
+  const defaultSpotlightFallbackIds = React.useMemo(
+    () => members.filter((m) => m.status === MemberStatus.ALUMNI).slice(0, 3).map((m) => m.id),
+    [members]
+  );
+
+  const handleOpenSpotlightModal = async () => {
+    setLoadingSpotlight(true);
+    try {
+      const homeDoc = await getSingleDocument("homepage", "main");
+      setSpotlightIds(
+        Array.isArray(homeDoc?.alumniSpotlightIds) ? homeDoc.alumniSpotlightIds : undefined
+      );
+      setShowSpotlightModal(true);
+    } catch (err: any) {
+      showToast(err?.message || "Failed to load current spotlight configuration.", "error");
+    } finally {
+      setLoadingSpotlight(false);
+    }
+  };
+
   return (
     <div id="members-manager-panel" className="space-y-6 relative text-xs">
       {/* Toast alert system */}
@@ -1542,7 +1575,7 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
 
             <button
               onClick={handleExportCSV}
-              className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 font-mono font-bold uppercase px-3 py-2 rounded flex items-center space-x-1 border border-slate-200 dark:border-slate-750 transition-colors text-[9px] cursor-pointer"
+              className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-200 font-mono font-bold uppercase px-3 py-2 rounded flex items-center space-x-1 border border-slate-200 dark:border-slate-750 transition-colors text-[9px] cursor-pointer whitespace-nowrap shrink-0"
               title="Download filtered cadets roster as CSV sheet"
             >
               <FileSpreadsheet className="h-3 w-3" />
@@ -1550,10 +1583,25 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
             </button>
 
             <button
+              type="button"
+              onClick={handleOpenSpotlightModal}
+              disabled={loadingSpotlight}
+              className="bg-amber-500/15 hover:bg-amber-500 text-amber-700 dark:text-amber-300 hover:text-slate-950 font-mono font-bold uppercase px-3 py-2 rounded flex items-center space-x-1.5 border border-amber-500/40 transition-colors text-[9.5px] cursor-pointer whitespace-nowrap shrink-0 disabled:opacity-50"
+              title="Select and order Alumni profiles shown in Home Spotlight"
+            >
+              {loadingSpotlight ? (
+                <Loader2 className="h-3 w-3 animate-spin" />
+              ) : (
+                <Star className="h-3 w-3" />
+              )}
+              <span>Spotlight Order</span>
+            </button>
+
+            <button
               onClick={() => {
                 setShowAddForm(!showAddForm);
               }}
-              className="bg-emerald-600 hover:bg-emerald-700 text-white font-mono font-extrabold uppercase px-3.5 py-2 rounded flex items-center space-x-1.5 transition-all cursor-pointer text-[10px]"
+              className="bg-emerald-600 hover:bg-emerald-700 text-white font-mono font-extrabold uppercase px-3.5 py-2 rounded flex items-center space-x-1.5 transition-all cursor-pointer text-[10px] whitespace-nowrap shrink-0"
             >
               <UserPlus className="h-3.5 w-3.5" />
               <span>{showAddForm ? "CLOSE CADET FORM" : "+ NEW CADET"}</span>
@@ -2646,6 +2694,20 @@ export default function MembersManager({ members, onRefresh, onDeleteMember }: M
           </div>
         </div>
       )}
+
+      <AlumniSpotlightModal
+        isOpen={showSpotlightModal}
+        onClose={() => setShowSpotlightModal(false)}
+        alumniPool={alumniPool}
+        currentIds={spotlightIds}
+        defaultFallbackIds={defaultSpotlightFallbackIds}
+        currentUser={currentUser}
+        onSaved={(savedIds) => {
+          setSpotlightIds(savedIds);
+          showToast(`Home Alumni Spotlight updated (${savedIds.length} profile${savedIds.length === 1 ? "" : "s"}).`, "success");
+          onRefresh();
+        }}
+      />
     </div>
   );
 }

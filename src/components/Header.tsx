@@ -6,8 +6,9 @@
 import React from "react";
 import { Link, NavLink, useLocation } from "react-router-dom";
 import { motion, AnimatePresence } from "motion/react";
-import { Menu, X, LogIn, LogOut, UserCheck, ShieldAlert, Search, Sun, Moon } from "lucide-react";
+import { Menu, X, LogIn, LogOut, UserCheck, ShieldAlert, ShieldCheck, Search, Sun, Moon } from "lucide-react";
 import { User, UserRole } from "../types";
+import { hasAdminPrivileges } from "../services/auth";
 import BNCCLogo from "./BNCCLogo";
 
 interface HeaderProps {
@@ -357,9 +358,10 @@ const Header = React.memo(function Header({
             <button
               onClick={() => {
                 if (user) {
+                  const isAdminOrMod = hasAdminPrivileges(user.role);
                   handleNavClick(
-                    user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN ? "admin" : `profile-${user.memberId}`,
-                    user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN ? "/admin" : `/profile/${user.memberId}`
+                    isAdminOrMod ? "admin" : `profile-${user.memberId}`,
+                    isAdminOrMod ? "/admin" : `/profile/${user.memberId}`
                   );
                 } else {
                   onOpenLogin();
@@ -368,11 +370,18 @@ const Header = React.memo(function Header({
               className="bg-[#FFB400] hover:bg-[#FFC02D] text-slate-950 font-sans font-black text-[10px] xl:text-[11px] 2xl:text-xs tracking-wider px-2 xl:px-2.5 2xl:px-3.5 py-1.5 xl:py-2 rounded-lg shadow-md hover:shadow-lg transition-all active:scale-95 uppercase cursor-pointer shrink-0 whitespace-nowrap flex items-center"
             >
               {user ? (
-                user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN ? (
-                  <>
-                    <ShieldAlert className="h-3.5 w-3.5 mr-1 text-slate-950 shrink-0" />
-                    <span>ADMIN<span className="hidden 2xl:inline"> DASHBOARD</span></span>
-                  </>
+                hasAdminPrivileges(user.role) ? (
+                  user.role === UserRole.MODERATOR ? (
+                    <>
+                      <ShieldCheck className="h-3.5 w-3.5 mr-1 text-slate-950 shrink-0" />
+                      <span>MOD<span className="hidden 2xl:inline"> PANEL</span></span>
+                    </>
+                  ) : (
+                    <>
+                      <ShieldAlert className="h-3.5 w-3.5 mr-1 text-slate-950 shrink-0" />
+                      <span>ADMIN<span className="hidden 2xl:inline"> DASHBOARD</span></span>
+                    </>
+                  )
                 ) : (
                   <>
                     <UserCheck className="h-3.5 w-3.5 mr-1 text-slate-950 shrink-0" />
@@ -425,7 +434,11 @@ const Header = React.memo(function Header({
             <button
               onClick={() => {
                 if (user) {
-                  handleNavClick(user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN ? "admin" : `profile-${user.memberId}`);
+                  const isAdminOrMod = hasAdminPrivileges(user.role);
+                  handleNavClick(
+                    isAdminOrMod ? "admin" : `profile-${user.memberId}`,
+                    isAdminOrMod ? "/admin" : `/profile/${user.memberId}`
+                  );
                 } else {
                   onOpenLogin();
                 }
@@ -433,8 +446,8 @@ const Header = React.memo(function Header({
               className="bg-[#FFB400] text-slate-950 px-2 sm:px-3 py-1.5 sm:py-2 rounded-lg text-[10px] sm:text-[11px] font-black tracking-wide uppercase shadow-sm shrink-0 whitespace-nowrap"
             >
               {user ? (
-                user.role === UserRole.ADMIN || user.role === UserRole.SUPER_ADMIN ? (
-                  "ADMIN"
+                hasAdminPrivileges(user.role) ? (
+                  user.role === UserRole.MODERATOR ? "MOD PANEL" : "ADMIN"
                 ) : (
                   "PORTAL"
                 )
@@ -514,21 +527,38 @@ const Header = React.memo(function Header({
             </div>
 
             {user && (
-              <div className="pt-3 border-t border-[#22324A] flex items-center justify-between">
-                <div>
-                  <div className="text-[10px] font-bold text-slate-400 uppercase">Logged in as</div>
-                  <div className="text-xs font-bold text-amber-400 font-mono">{user.email}</div>
+              <div className="pt-3 border-t border-[#22324A] space-y-2.5">
+                {hasAdminPrivileges(user.role) && (
+                  <button
+                    onClick={() => {
+                      handleNavClick("admin", "/admin");
+                      setMobileMenuOpen(false);
+                    }}
+                    className="w-full py-2 px-3 bg-amber-500 hover:bg-amber-400 text-slate-950 font-black text-xs font-mono uppercase rounded-lg flex items-center justify-center space-x-2 shadow-sm transition-all cursor-pointer"
+                  >
+                    <ShieldCheck className="h-4 w-4" />
+                    <span>{user.role === UserRole.MODERATOR ? "OPEN MODERATOR PANEL" : "OPEN ADMIN COMMAND"}</span>
+                  </button>
+                )}
+                <div className="flex items-center justify-between">
+                  <div>
+                    <div className="text-[10px] font-bold text-slate-400 uppercase flex items-center space-x-1">
+                      <span>Logged in as</span>
+                      <span className="text-amber-400 font-mono">({user.role})</span>
+                    </div>
+                    <div className="text-xs font-bold text-slate-200 font-mono">{user.email}</div>
+                  </div>
+                  <button
+                    onClick={() => {
+                      onLogout();
+                      setMobileMenuOpen(false);
+                    }}
+                    className="flex items-center space-x-1.5 text-red-400 hover:text-red-300 text-xs font-mono font-bold bg-red-950/40 border border-red-800/40 px-3 py-1.5 rounded-lg"
+                  >
+                    <LogOut className="h-3.5 w-3.5" />
+                    <span>LOGOUT</span>
+                  </button>
                 </div>
-                <button
-                  onClick={() => {
-                    onLogout();
-                    setMobileMenuOpen(false);
-                  }}
-                  className="flex items-center space-x-1.5 text-red-400 hover:text-red-300 text-xs font-mono font-bold bg-red-950/40 border border-red-800/40 px-3 py-1.5 rounded-lg"
-                >
-                  <LogOut className="h-3.5 w-3.5" />
-                  <span>LOGOUT</span>
-                </button>
               </div>
             )}
           </motion.div>

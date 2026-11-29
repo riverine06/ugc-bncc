@@ -3,6 +3,9 @@ export {
   resolveUserRole,
   hasAdminPrivileges,
   hasEditorPrivileges,
+  isFullAdminOrSuperAdmin,
+  isSuperAdminOnly,
+  isModeratorEmail,
   AUTHORIZED_ADMIN_EMAILS
 } from "../auth";
 

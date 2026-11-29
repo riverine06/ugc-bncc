@@ -32,11 +32,14 @@ import {
 } from "lucide-react";
 import { Announcement, PlatoonEvent, Member, GalleryItem, User, UserRole, LeadershipReference, MemberStatus, BNCCRank } from "../types";
 import ImageField from "./ImageField";
+import ImageDetailsModal from "./ImageDetailsModal";
+import AlumniSpotlightModal from "./AlumniSpotlightModal";
 import RichTextEditor from "./RichTextEditor";
 import SEO from "./SEO";
 import { useDebounce } from "../utils/useDebounce";
 import { PLATOON_ORGANIZATION_SCHEMA, WEBSITE_SCHEMA, generateEventSchema } from "../utils/seoSchemas";
 import { getSingleDocument, setSingleDocument, softDeleteRecord, createDocument, generateId, subscribeToCollection } from "../firebaseService";
+import { hasEditorPrivileges } from "../services/auth";
 import { generatePlatoonBiography } from "../utils/biographyGenerator";
 
 function parseMarkdown(text: string) {
@@ -95,6 +98,7 @@ interface HomeProps {
   notices: Announcement[];
   upcomingEvents: PlatoonEvent[];
   featuredAlumni: Member[];
+  alumniMembers?: Member[];
   gallery: GalleryItem[];
   currentUser: User | null;
   onChangeTab: (tab: string) => void;
@@ -107,6 +111,7 @@ const Home = React.memo(function Home({
   notices,
   upcomingEvents,
   featuredAlumni,
+  alumniMembers,
   gallery,
   currentUser,
   onChangeTab,
@@ -179,8 +184,38 @@ const Home = React.memo(function Home({
   const [photoDesc, setPhotoDesc] = React.useState<string>("");
   const [submittingPhoto, setSubmittingPhoto] = React.useState<boolean>(false);
   const [galleryError, setGalleryError] = React.useState<string | null>(null);
+  const [lightboxPhoto, setLightboxPhoto] = React.useState<GalleryItem | null>(null);
+  const [showSpotlightModal, setShowSpotlightModal] = React.useState<boolean>(false);
 
   const isAdmin = currentUser?.role === UserRole.ADMIN || currentUser?.role === UserRole.SUPER_ADMIN;
+  const canEditSpotlight = isAdmin || hasEditorPrivileges(currentUser?.role);
+
+  const availableAlumniPool = React.useMemo(() => {
+    const map = new Map<string, Member>();
+    [...(alumniMembers || []), ...(featuredAlumni || [])].forEach((m) => {
+      if (m && m.id && !map.has(m.id)) {
+        map.set(m.id, m);
+      }
+    });
+    return Array.from(map.values());
+  }, [alumniMembers, featuredAlumni]);
+
+  const defaultSpotlightFallbackIds = React.useMemo(
+    () => (featuredAlumni || []).map((m) => m.id),
+    [featuredAlumni]
+  );
+
+  const displayedSpotlightAlumni = React.useMemo(() => {
+    const configuredIds = homepageData?.alumniSpotlightIds;
+    if (Array.isArray(configuredIds)) {
+      const byId = new Map<string, Member>();
+      availableAlumniPool.forEach((m) => byId.set(m.id, m));
+      return configuredIds
+        .map((id: string) => byId.get(id))
+        .filter((m): m is Member => Boolean(m));
+    }
+    return featuredAlumni;
+  }, [homepageData?.alumniSpotlightIds, availableAlumniPool, featuredAlumni]);
 
   // Only pinned notices will be visible on home as requested
   const pinnedNotices = React.useMemo(() => {
@@ -356,7 +391,7 @@ const Home = React.memo(function Home({
 
     try {
       await setSingleDocument("homepage", "main", payload);
-      setHomepageData({ ...payload, id: "main" });
+      setHomepageData((prev: any) => ({ ...(prev || {}), ...payload, id: "main" }));
       setEditingHome(false);
       setHomeError(null);
     } catch (err: any) {
@@ -365,6 +400,10 @@ const Home = React.memo(function Home({
       setSavingHome(false);
     }
   };
+
+  const publishedGallery = React.useMemo(() => {
+    return (gallery || []).filter((item) => !item.status || item.status.toLowerCase() === "approved");
+  }, [gallery]);
 
   const handleAddPhotoSubmit = async (e: React.FormEvent) => {
     e.preventDefault();
@@ -376,13 +415,19 @@ const Home = React.memo(function Home({
     setSubmittingPhoto(true);
     try {
       const id = generateId("gal");
+      const nowIso = new Date().toISOString();
       await createDocument("gallery", {
         id,
         title: photoTitle,
         imageUrl: photoUrl,
         category: photoCategory,
         description: photoDesc,
-        date: new Date().toISOString().split("T")[0]
+        uploaderName: currentUser?.email || "UGC BNCC Command",
+        status: "Approved",
+        reviewedBy: currentUser?.email || "UGC BNCC Command",
+        reviewedAt: nowIso,
+        date: nowIso.split("T")[0],
+        createdAt: nowIso
       }, id);
       setAddingPhoto(false);
       setPhotoTitle("");
@@ -1362,11 +1407,12 @@ const Home = React.memo(function Home({
 
             {/* Message Body */}
             <div className="md:col-span-8 space-y-6">
-              <div className="flex items-center space-x-3">
-                <div className="h-[2px] bg-amber-50 w-12 rounded"></div>
-                <span className="text-xs font-mono font-bold text-amber-500 uppercase tracking-widest">
+              <div className="flex items-center justify-center gap-2.5 sm:gap-3">
+                <div className="h-[2px] bg-amber-50/70 w-5 sm:w-10 rounded shrink-0"></div>
+                <span className="text-xs font-mono font-bold text-amber-500 uppercase tracking-widest text-center">
                   Official Command Message
                 </span>
+                <div className="h-[2px] bg-amber-50/70 w-5 sm:w-10 rounded shrink-0"></div>
               </div>
               <h2 className="text-2xl md:text-3xl font-display font-extrabold text-white uppercase tracking-tight">
                 Moulding Disciplined Leaders of Tomorrow
@@ -1690,89 +1736,125 @@ const Home = React.memo(function Home({
       </section>
 
       {/* 5. Featured Veteran / Alumni Spotlight */}
-      <section className="bg-army-950 text-white py-16 px-4 sm:px-6 lg:px-8 border-y-4 border-amber-500 rounded-2xl shadow-xl w-full mx-auto">
-        <div className="w-full mx-auto">
-          <div className="text-center max-w-2xl mx-auto mb-10">
+      <section className="bg-army-950 text-white py-12 sm:py-16 px-4 sm:px-6 lg:px-8 border-y-4 border-amber-500 rounded-2xl shadow-xl w-full max-w-full mx-auto overflow-hidden">
+        <div className="w-full max-w-7xl mx-auto">
+          <div className="text-center max-w-2xl mx-auto mb-8 sm:mb-10 px-2">
             <h2 className="text-2xl md:text-3xl font-display font-extrabold text-amber-400 uppercase tracking-tight">
               PROUD ALUMNI SPOTLIGHT
             </h2>
             <p className="text-army-200 text-xs md:text-sm font-sans mt-2 font-light">
               Since 2018, our cadet graduates have stepped into influential, patriotic careers, serving as live inspirations for current recruits.
             </p>
-          </div>
-
-          <div className="grid md:grid-cols-3 gap-6">
-            {featuredAlumni.map((alum) => (
-              <div
-                key={alum.id}
-                className="bg-army-900 border border-army-800 rounded-lg p-5 shadow-lg flex flex-col justify-between"
-              >
-                <div>
-                  <div className="flex items-center space-x-4 mb-4">
-                    <img
-                      src={alum.photoUrl}
-                      alt={`Portrait of Cadet Alumnus ${alum.rank} ${alum.fullName}`}
-                      className="w-14 h-14 rounded-full border-2 border-amber-500 object-cover"
-                      loading="lazy"
-                      decoding="async"
-                      referrerPolicy="no-referrer"
-                    />
-                    <div>
-                      <h4 className="font-display font-bold text-sm text-white">{alum.fullName}</h4>
-                      <p className="text-[10px] font-mono text-amber-400 uppercase">
-                        ★ {alum.rank} (Alumni)
-                      </p>
-                      <p className="text-[10px] text-army-300 font-mono">
-                        Session: {alum.session}
-                      </p>
-                    </div>
-                  </div>
-
-                  <div className="relative bg-army-950 p-4 rounded border-l-4 border-amber-500">
-                    <Quote className="absolute top-2 right-2 h-4 w-4 text-army-800 opacity-30" />
-                    <p className="text-[11px] font-sans italic text-army-200 leading-relaxed line-clamp-3 font-light">
-                      {generatePlatoonBiography({ member: alum })}
-                    </p>
-                  </div>
-                </div>
-
-                <div className="mt-4 pt-3 border-t border-army-850">
-                  <div className="flex justify-between items-center text-[10px]">
-                    <div className="min-w-0 pr-2">
-                      <span className="text-amber-400 block font-mono text-[9px] font-bold uppercase tracking-wider">CURRENT SERVICE</span>
-                      {alum.currentProfession && (
-                        <strong className="text-white block font-display text-xs truncate max-w-[180px]" title={alum.currentProfession}>
-                          {alum.currentProfession}
-                        </strong>
-                      )}
-                      {alum.currentOrganization && (
-                        <span className="text-amber-300 block text-[10px] truncate max-w-[180px]" title={alum.currentOrganization}>
-                          @ {alum.currentOrganization}
-                        </span>
-                      )}
-                    </div>
-                    <button
-                      onClick={() => onSelectMember(alum.id)}
-                      className="inline-flex items-center space-x-1.5 bg-amber-500/10 hover:bg-amber-500 text-amber-400 hover:text-army-950 border border-amber-500/40 hover:border-amber-500 px-3 py-1.5 rounded-md font-mono font-bold text-[11px] uppercase tracking-wider transition-all duration-200 shadow-sm cursor-pointer group/btn"
-                    >
-                      <UserIcon className="h-3 w-3 text-amber-400 group-hover/btn:text-army-950 transition-colors" />
-                      <span>Profile</span>
-                      <ChevronRight className="h-3 w-3 text-amber-400 group-hover/btn:text-army-950 group-hover/btn:translate-x-0.5 transition-transform" />
-                    </button>
-                  </div>
-                </div>
+            {canEditSpotlight && (
+              <div className="mt-4 flex justify-center">
+                <button
+                  type="button"
+                  onClick={() => setShowSpotlightModal(true)}
+                  className="inline-flex items-center space-x-1.5 bg-amber-500/15 hover:bg-amber-500 text-amber-300 hover:text-army-950 border border-amber-500/40 px-3.5 py-1.5 rounded-lg font-mono text-[11px] font-bold uppercase tracking-wider transition-all cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Settings className="h-3.5 w-3.5" />
+                  <span>Manage Spotlight Order</span>
+                </button>
               </div>
-            ))}
+            )}
           </div>
+
+          {displayedSpotlightAlumni.length === 0 ? (
+            <div className="max-w-lg mx-auto bg-army-900/70 border border-army-800 rounded-xl p-6 text-center space-y-3">
+              <p className="text-xs font-mono text-army-300 uppercase">
+                No alumni profiles are currently selected for the Spotlight.
+              </p>
+              {canEditSpotlight && (
+                <button
+                  type="button"
+                  onClick={() => setShowSpotlightModal(true)}
+                  className="inline-flex items-center space-x-1.5 bg-amber-500 hover:bg-amber-600 text-army-950 px-4 py-2 rounded-lg font-mono text-xs font-black uppercase cursor-pointer whitespace-nowrap shrink-0"
+                >
+                  <Plus className="h-3.5 w-3.5" />
+                  <span>Select Alumni Profiles</span>
+                </button>
+              )}
+            </div>
+          ) : (
+            <div className="grid grid-cols-1 md:grid-cols-2 lg:grid-cols-3 gap-6 max-w-md md:max-w-none mx-auto w-full">
+              {displayedSpotlightAlumni.map((alum) => (
+                <div
+                  key={alum.id}
+                  className="bg-army-900 border border-army-800 rounded-xl p-4 sm:p-5 shadow-lg flex flex-col justify-between w-full max-w-full min-w-0 overflow-hidden"
+                >
+                  <div>
+                    <div className="flex items-center space-x-3.5 mb-4 min-w-0">
+                      <img
+                        src={alum.photoUrl}
+                        alt={`Portrait of Cadet Alumnus ${alum.rank} ${alum.fullName}`}
+                        className="w-13 h-13 sm:w-14 sm:h-14 rounded-full border-2 border-amber-500 object-cover shrink-0"
+                        loading="lazy"
+                        decoding="async"
+                        referrerPolicy="no-referrer"
+                      />
+                      <div className="min-w-0 flex-1">
+                        <h4 className="font-display font-bold text-sm text-white truncate">{alum.fullName}</h4>
+                        <p className="text-[10px] font-mono text-amber-400 uppercase truncate">
+                          ★ {alum.rank} ({alum.status === MemberStatus.FORMER_PUO ? "Former PUO" : "Alumni"})
+                        </p>
+                        <p className="text-[10px] text-army-300 font-mono truncate">
+                          Session: {alum.session}
+                        </p>
+                      </div>
+                    </div>
+
+                    <div className="relative bg-army-950/90 p-3.5 sm:p-4 rounded-lg border-l-4 border-amber-500 overflow-hidden">
+                      <Quote className="absolute top-2 right-2 h-4 w-4 text-army-800 opacity-30 shrink-0" />
+                      <p className="text-[11px] font-sans italic text-army-200 leading-relaxed line-clamp-3 font-light break-words">
+                        {generatePlatoonBiography({ member: alum })}
+                      </p>
+                    </div>
+                  </div>
+
+                  <div className="mt-4 pt-3 border-t border-army-850">
+                    <div className="flex items-center justify-between gap-2 text-[10px]">
+                      <div className="min-w-0 flex-1">
+                        <span className="text-amber-400 block font-mono text-[9px] font-bold uppercase tracking-wider truncate">CURRENT SERVICE</span>
+                        {alum.currentProfession && (
+                          <strong className="text-white block font-display text-xs truncate" title={alum.currentProfession}>
+                            {alum.currentProfession}
+                          </strong>
+                        )}
+                        {alum.currentOrganization && (
+                          <span className="text-amber-300 block text-[10px] truncate" title={alum.currentOrganization}>
+                            @ {alum.currentOrganization}
+                          </span>
+                        )}
+                      </div>
+                      <button
+                        onClick={() => onSelectMember(alum.id)}
+                        className="shrink-0 inline-flex items-center space-x-1 sm:space-x-1.5 bg-amber-500/10 hover:bg-amber-500 text-amber-400 hover:text-army-950 border border-amber-500/40 hover:border-amber-500 px-2.5 sm:px-3 py-1.5 rounded-md font-mono font-bold text-[10px] sm:text-[11px] uppercase tracking-wider transition-all duration-200 shadow-sm cursor-pointer group/btn"
+                      >
+                        <UserIcon className="h-3 w-3 text-amber-400 group-hover/btn:text-army-950 transition-colors" />
+                        <span>Profile</span>
+                        <ChevronRight className="h-3 w-3 text-amber-400 group-hover/btn:text-army-950 group-hover/btn:translate-x-0.5 transition-transform" />
+                      </button>
+                    </div>
+                  </div>
+                </div>
+              ))}
+            </div>
+          )}
         </div>
       </section>
 
       {/* 6. Platoon Historical Gallery */}
-      <section className="w-full mx-auto text-center bg-white dark:bg-slate-900 p-6 sm:p-8 lg:p-10 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
-        <div>
-          <h2 className="text-2xl font-display font-extrabold text-army-950 dark:text-white uppercase">Platoon Historical Gallery</h2>
-          <p className="text-slate-600 dark:text-slate-400 text-sm max-w-2xl mx-auto mt-2 font-light">
-            A visual archive of national programs, weekly drills, blood donation drives, winter camps, and Annual Iftar Mahfils since 2018.
+      <section className="w-full mx-auto text-center bg-white dark:bg-slate-900 p-5 sm:p-8 lg:p-10 rounded-2xl border border-slate-200 dark:border-slate-800 shadow-sm space-y-6">
+        <div className="max-w-2xl mx-auto space-y-2">
+          <div className="inline-flex items-center space-x-2 text-amber-600 dark:text-amber-400 text-[10px] font-mono font-bold tracking-widest uppercase">
+            <ImageIcon className="h-3.5 w-3.5" />
+            <span>Photographic Ledger Since 2018</span>
+          </div>
+          <h2 className="text-xl sm:text-2xl font-display font-extrabold text-army-950 dark:text-white uppercase tracking-tight">
+            Platoon Historical Gallery
+          </h2>
+          <p className="text-slate-600 dark:text-slate-400 text-xs sm:text-sm font-light leading-relaxed">
+            A visual archive of national programs, weekly drills, blood donation drives, winter camps, and Annual Iftar Mahfils.
           </p>
         </div>
 
@@ -1832,14 +1914,12 @@ const Home = React.memo(function Home({
                     onChange={(e) => setPhotoCategory(e.target.value)}
                     className="w-full bg-white dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded px-2.5 py-1.5"
                   >
+                    <option value="Drill">Drill</option>
+                    <option value="Parade">Parade</option>
+                    <option value="Camp">Camp</option>
+                    <option value="Social Activity">Social Activity</option>
                     <option value="Training">Training</option>
-                    <option value="Camps">Camps</option>
                     <option value="National Events">National Events</option>
-                    <option value="Iftar Mahfil">Iftar Mahfil</option>
-                    <option value="Blood Donation">Blood Donation</option>
-                    <option value="Social Programs">Social Programs</option>
-                    <option value="Reunions">Reunions</option>
-                    <option value="Competitions">Competitions</option>
                   </select>
                 </div>
 
@@ -1880,46 +1960,78 @@ const Home = React.memo(function Home({
           </div>
         )}
 
-        {/* Dynamic Gallery Grid */}
-        <div className="grid grid-cols-2 md:grid-cols-4 gap-4 mt-8">
-          {gallery.length === 0 ? (
-            <div className="col-span-4 py-8 text-slate-400 font-mono text-xs">No photos published yet.</div>
-          ) : (
-            gallery.map((item) => (
-              <div key={item.id} className="relative group rounded overflow-hidden shadow-sm border border-slate-200 dark:border-slate-800 aspect-[4/3]">
+        {/* Adaptive Dynamic Gallery Grid */}
+        {publishedGallery.length === 0 ? (
+          <div className="py-10 px-4 border border-dashed border-slate-200 dark:border-slate-800 rounded-xl text-slate-400 font-mono text-xs max-w-xl mx-auto">
+            No photos published yet. Visitors can submit photos for command review.
+          </div>
+        ) : (
+          <div
+            className={`grid mt-6 ${
+              publishedGallery.length === 1
+                ? "grid-cols-1 max-w-md mx-auto gap-4"
+                : publishedGallery.length === 2
+                ? "grid-cols-2 max-w-2xl mx-auto gap-2.5 sm:gap-4"
+                : "grid-cols-3 gap-1.5 sm:grid-cols-2 md:grid-cols-4 sm:gap-4"
+            }`}
+          >
+            {publishedGallery.map((item) => (
+              <div
+                key={item.id}
+                onClick={() => setLightboxPhoto(item)}
+                className={`relative group rounded-xl overflow-hidden shadow-sm border border-slate-200 dark:border-slate-800 cursor-pointer bg-slate-950 ${
+                  publishedGallery.length === 1
+                    ? "aspect-[16/10]"
+                    : "aspect-square sm:aspect-[4/3]"
+                }`}
+              >
                 <img
                   src={item.imageUrl}
                   alt={item.title}
-                  className="h-full w-full object-cover transition-all duration-300 group-hover:scale-110"
+                  className="h-full w-full object-cover transition-transform duration-300 group-hover:scale-105"
                   loading="lazy"
                   decoding="async"
                   referrerPolicy="no-referrer"
                 />
-                
-                {/* Overlay for Info */}
-                <div className="absolute inset-0 bg-gradient-to-t from-black/85 via-black/40 to-transparent opacity-0 group-hover:opacity-100 transition-all duration-300 flex flex-col justify-end p-3 text-left">
-                  <span className="text-[8px] bg-amber-500 text-army-950 font-mono font-bold px-1.5 py-0.5 rounded uppercase self-start mb-1.5">
+
+                {/* Persistent subtle caption scrim on mobile / single showcase, richer hover on multi-card desktop */}
+                <div
+                  className={`absolute inset-0 bg-gradient-to-t from-black/85 via-black/30 to-transparent flex flex-col justify-end p-2.5 sm:p-3.5 text-left transition-opacity duration-300 ${
+                    publishedGallery.length === 1
+                      ? "opacity-100"
+                      : "opacity-100 sm:opacity-0 sm:group-hover:opacity-100"
+                  }`}
+                >
+                  <span className="text-[8.5px] sm:text-[9px] text-amber-400 font-mono font-bold uppercase tracking-wider leading-none mb-1">
                     {item.category}
                   </span>
-                  <h4 className="text-xs font-display font-bold text-white tracking-wide uppercase leading-tight">
+                  <h4
+                    className={`font-display font-bold text-white tracking-wide uppercase leading-tight ${
+                      publishedGallery.length === 1 ? "text-xs sm:text-sm" : "text-[10px] sm:text-xs line-clamp-1"
+                    }`}
+                  >
                     {item.title}
                   </h4>
-                  {item.description && (
-                    <p className="text-[10px] text-slate-300 font-light mt-1 line-clamp-2">
+                  {item.description && publishedGallery.length === 1 && (
+                    <p className="text-[11px] text-slate-300 font-light mt-1 line-clamp-2">
                       {item.description}
                     </p>
                   )}
-                  <span className="text-[8px] text-slate-400 font-mono mt-1 block">
-                    {item.date}
-                  </span>
+                  <div className="hidden sm:flex items-center justify-between text-[9px] text-slate-300 font-mono mt-1.5 gap-2">
+                    <span className="truncate">{item.uploaderName ? `By ${item.uploaderName}` : ""}</span>
+                    <span className="shrink-0">{item.date}</span>
+                  </div>
                 </div>
 
                 {/* Admin delete overlay (soft delete) */}
                 {isAdmin && (
                   <button
                     type="button"
-                    onClick={() => setDeletePhotoDialog({ id: item.id, title: item.title })}
-                    className="absolute top-2 right-2 p-1.5 bg-red-600/90 text-white rounded hover:bg-red-700 transition-all shadow-md z-20 cursor-pointer min-h-[32px] min-w-[32px] flex items-center justify-center"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setDeletePhotoDialog({ id: item.id, title: item.title });
+                    }}
+                    className="absolute top-2 right-2 p-1.5 bg-red-600/90 text-white rounded-lg hover:bg-red-700 transition-all shadow-md z-20 cursor-pointer min-h-[28px] min-w-[28px] flex items-center justify-center"
                     title="Soft delete photo to trash"
                     aria-label={`Move ${item.title} to trash`}
                   >
@@ -1927,9 +2039,9 @@ const Home = React.memo(function Home({
                   </button>
                 )}
               </div>
-            ))
-          )}
-        </div>
+            ))}
+          </div>
+        )}
 
         {/* Delete Photo Confirmation Modal */}
         {deletePhotoDialog && (
@@ -1975,23 +2087,47 @@ const Home = React.memo(function Home({
           </div>
         )}
 
-        <div className="flex flex-wrap justify-center gap-3 mt-6">
+        <div className="pt-3 flex flex-wrap items-center justify-center gap-3">
           <button
-            onClick={() => onChangeTab("directory")}
-            className="inline-flex items-center space-x-1 bg-slate-100 hover:bg-slate-200 text-slate-800 dark:bg-slate-800 dark:hover:bg-slate-700 dark:text-white font-mono text-xs font-semibold px-4 py-2.5 rounded transition-all uppercase cursor-pointer"
+            onClick={() => onChangeTab("gallery")}
+            className="inline-flex items-center justify-center space-x-1.5 bg-army-900 hover:bg-army-800 dark:bg-slate-800 dark:hover:bg-slate-700 text-white font-mono text-xs font-bold px-5 py-2.5 rounded-xl transition-all uppercase cursor-pointer whitespace-nowrap"
           >
-            <span>Browse Cadet Profiles</span>
+            <span>Full Media Gallery</span>
             <ChevronRight className="h-4 w-4" />
           </button>
           <button
-            onClick={() => onChangeTab("gallery")}
-            className="inline-flex items-center space-x-1 bg-army-900 hover:bg-army-800 text-white font-mono text-xs font-semibold px-4 py-2.5 rounded transition-all uppercase cursor-pointer"
+            onClick={() => onChangeTab("directory")}
+            className="inline-flex items-center space-x-1 text-slate-500 hover:text-amber-600 dark:text-slate-400 dark:hover:text-amber-400 font-mono text-[11px] font-semibold uppercase tracking-wider transition-colors cursor-pointer px-3 py-2 whitespace-nowrap"
           >
-            <span>View Full Media Gallery</span>
-            <ChevronRight className="h-4 w-4" />
+            <span>Browse Cadet Profiles</span>
+            <ChevronRight className="h-3.5 w-3.5" />
           </button>
         </div>
       </section>
+
+      <ImageDetailsModal
+        photo={lightboxPhoto}
+        photos={publishedGallery}
+        onClose={() => setLightboxPhoto(null)}
+        onSelectPhoto={setLightboxPhoto}
+        events={upcomingEvents}
+      />
+
+      <AlumniSpotlightModal
+        isOpen={showSpotlightModal}
+        onClose={() => setShowSpotlightModal(false)}
+        alumniPool={availableAlumniPool}
+        currentIds={homepageData?.alumniSpotlightIds}
+        defaultFallbackIds={defaultSpotlightFallbackIds}
+        currentUser={currentUser}
+        onSaved={(savedIds) => {
+          setHomepageData((prev: any) => ({
+            ...(prev || {}),
+            id: "main",
+            alumniSpotlightIds: savedIds,
+          }));
+        }}
+      />
     </div>
   );
 })

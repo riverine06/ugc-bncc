@@ -30,35 +30,58 @@ export async function processAndUploadImage(
     reader.readAsDataURL(file);
   });
 
-  // 3. Compress via Canvas
-  const compressedDataUrl = await new Promise<string>((resolve) => {
+  // 3. Compress via Canvas, guaranteeing Base64 payload fits cleanly under Firestore rules (<= 900,000 chars)
+  const MAX_DATA_URL_LENGTH = 650000;
+  const compressedDataUrl = await new Promise<string>((resolve, reject) => {
     const img = new Image();
     img.onload = () => {
-      const canvas = document.createElement("canvas");
-      let width = img.width;
-      let height = img.height;
+      const renderScaled = (dimLimit: number, q: number): string => {
+        const canvas = document.createElement("canvas");
+        let width = img.width;
+        let height = img.height;
 
-      if (width > maxDimension || height > maxDimension) {
-        if (width > height) {
-          height = Math.round((height * maxDimension) / width);
-          width = maxDimension;
-        } else {
-          width = Math.round((width * maxDimension) / height);
-          height = maxDimension;
+        if (width > dimLimit || height > dimLimit) {
+          if (width > height) {
+            height = Math.round((height * dimLimit) / width);
+            width = dimLimit;
+          } else {
+            width = Math.round((width * dimLimit) / height);
+            height = dimLimit;
+          }
+        }
+
+        canvas.width = Math.max(1, width);
+        canvas.height = Math.max(1, height);
+        const ctx = canvas.getContext("2d");
+        if (!ctx) return rawDataUrl;
+        ctx.drawImage(img, 0, 0, canvas.width, canvas.height);
+        return canvas.toDataURL("image/jpeg", q);
+      };
+
+      const attempts: Array<[number, number]> = [
+        [maxDimension, quality],
+        [Math.min(maxDimension, 800), Math.min(quality, 0.65)],
+        [Math.min(maxDimension, 640), 0.52],
+        [480, 0.42],
+      ];
+
+      let result = rawDataUrl;
+      for (const [dim, q] of attempts) {
+        result = renderScaled(dim, q);
+        if (result.length <= MAX_DATA_URL_LENGTH) {
+          resolve(result);
+          return;
         }
       }
-
-      canvas.width = Math.max(1, width);
-      canvas.height = Math.max(1, height);
-      const ctx = canvas.getContext("2d");
-      if (ctx) {
-        ctx.drawImage(img, 0, 0, width, height);
-        resolve(canvas.toDataURL("image/jpeg", quality));
-      } else {
+      resolve(result);
+    };
+    img.onerror = () => {
+      if (rawDataUrl.length <= 850000) {
         resolve(rawDataUrl);
+      } else {
+        reject(new Error("Could not decode or compress image file. Please choose a standard JPG, PNG, or WEBP image."));
       }
     };
-    img.onerror = () => resolve(rawDataUrl);
     img.src = rawDataUrl;
   });
 
@@ -88,10 +111,14 @@ export async function processAndUploadImage(
       return downloadUrl;
     }
   } catch (err: any) {
-    console.warn(`[imageUtils] Google Drive upload error (${err?.message || err}). Falling back to safe compressed Data URL.`);
+    console.warn(`[imageUtils] Google Drive upload unavailable (${err?.message || err}). Using compressed image fallback.`);
   }
 
-  // Guaranteed fallback: return the lightweight compressed Data URL (~30-60KB)
+  if (compressedDataUrl.length > 850000) {
+    throw new Error("Image file is still too large after compression. Please select a smaller image.");
+  }
+
+  // Guaranteed fallback: return the lightweight compressed Data URL
   if (onProgress) onProgress(100);
   return compressedDataUrl;
 }

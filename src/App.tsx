@@ -247,6 +247,11 @@ export default function App() {
           setToken(firebaseUser.uid);
           setCurrentUser(loggedUser);
           setCurrentMember(loggedMember);
+
+          // Direct redirect into Admin/Mod panel if authenticated as Admin or Moderator on login/home routes
+          if (hasAdminPrivileges(role) && (location.pathname === "/login" || location.pathname === "/")) {
+            navigate("/admin");
+          }
         } else {
           // Strictly unauthenticated
           setToken(null);
@@ -407,13 +412,15 @@ export default function App() {
     setToken(userToken);
     setCurrentUser(loggedUser);
     setCurrentMember(loggedMember);
-    if (loggedUser.role === UserRole.ADMIN || loggedUser.role === UserRole.SUPER_ADMIN) {
+    if (hasAdminPrivileges(loggedUser.role)) {
       navigate("/admin");
     }
   }, [navigate]);
 
   const handleLogout = React.useCallback(async () => {
     try {
+      const { setGoogleAccessToken } = await import("./services/auth");
+      setGoogleAccessToken(null);
       await signOut(auth);
     } catch (e) {
       console.error("SignOut failed: ", e);
@@ -447,10 +454,19 @@ export default function App() {
       const noticesList = noticesSnap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as Announcement[];
       setNotices(noticesList);
 
-      // 4. Fetch gallery
-      const gallerySnap = await getDocs(collection(db, "gallery"));
-      const galleryList = gallerySnap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as GalleryItem[];
-      setGallery(galleryList);
+      // 4. Fetch gallery (fallback to Approved-only query if legacy pending docs trigger rules)
+      try {
+        const gallerySnap = await getDocs(collection(db, "gallery"));
+        const galleryList = gallerySnap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as GalleryItem[];
+        setGallery(galleryList);
+      } catch {
+        const { query: fsQuery, where: fsWhere } = await import("firebase/firestore");
+        const approvedSnap = await getDocs(
+          fsQuery(collection(db, "gallery"), fsWhere("status", "in", ["Approved", "approved"]))
+        );
+        const approvedList = approvedSnap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as GalleryItem[];
+        setGallery(approvedList);
+      }
 
       // 5. Fetch camps count
       const campsSnap = await getDocs(collection(db, "camps"));
@@ -596,8 +612,9 @@ export default function App() {
                         }}
                         notices={notices}
                         upcomingEvents={events.slice(0, 3)}
-                        featuredAlumni={members.filter((m) => m.status === "Alumni").slice(0, 3)}
-                        gallery={gallery}
+                        featuredAlumni={members.filter((m) => m.status === MemberStatus.ALUMNI).slice(0, 3)}
+                        alumniMembers={members.filter((m) => m.status === MemberStatus.ALUMNI || m.status === MemberStatus.FORMER_PUO)}
+                        gallery={gallery.filter((g) => !g.status || g.status === "Approved")}
                         currentUser={currentUser}
                         onChangeTab={handleNavigate}
                         onSelectMember={handleSelectMember}
@@ -619,8 +636,9 @@ export default function App() {
                         }}
                         notices={notices}
                         upcomingEvents={events.slice(0, 3)}
-                        featuredAlumni={members.filter((m) => m.status === "Alumni").slice(0, 3)}
-                        gallery={gallery}
+                        featuredAlumni={members.filter((m) => m.status === MemberStatus.ALUMNI).slice(0, 3)}
+                        alumniMembers={members.filter((m) => m.status === MemberStatus.ALUMNI || m.status === MemberStatus.FORMER_PUO)}
+                        gallery={gallery.filter((g) => !g.status || g.status === "Approved")}
                         currentUser={currentUser}
                         onChangeTab={handleNavigate}
                         onSelectMember={handleSelectMember}
@@ -662,7 +680,7 @@ export default function App() {
                   <Route path="/contact" element={<Contact currentUser={currentUser} />} />
                   <Route path="/achievements" element={<Achievements currentUser={currentUser} />} />
                   <Route path="/documents" element={<DocumentLibrary />} />
-                  <Route path="/gallery" element={<Gallery />} />
+                  <Route path="/gallery" element={<Gallery currentUser={currentUser} />} />
                   <Route
                     path="*"
                     element={<Navigate to="/" replace />}

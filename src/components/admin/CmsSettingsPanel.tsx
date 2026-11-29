@@ -1,17 +1,19 @@
 import React from "react";
 import { 
   Settings, Image as ImageIcon, Upload, Link as LinkIcon, Save, HelpCircle, 
-  FileText, CheckCircle2, AlertTriangle, X 
+  FileText, CheckCircle2, AlertTriangle, X, Star, Users
 } from "lucide-react";
-import { User } from "../../types";
+import { User, Member, MemberStatus } from "../../types";
 import { getSingleDocument, setSingleDocument, generateId } from "../../firebaseService";
 import { updateEmail, updatePassword } from "firebase/auth";
 import { auth } from "../../firebase";
 import DatabaseIntegrityCMS from "./DatabaseIntegrityCMS";
+import AlumniSpotlightModal from "../AlumniSpotlightModal";
 
 interface CmsSettingsPanelProps {
   onRefresh: () => void;
   currentUser: User | null;
+  members?: Member[];
 }
 
 interface ToastMessage {
@@ -26,10 +28,29 @@ interface ConfirmConfig {
   onConfirm: () => void;
 }
 
-export default function CmsSettingsPanel({ onRefresh, currentUser }: CmsSettingsPanelProps) {
+export default function CmsSettingsPanel({ onRefresh, currentUser, members = [] }: CmsSettingsPanelProps) {
   const [subTab, setSubTab] = React.useState<"homepage" | "about" | "contact" | "security" | "integrity">("homepage");
   const [loading, setLoading] = React.useState(false);
   const [fetching, setFetching] = React.useState(false);
+  const [alumniSpotlightIds, setAlumniSpotlightIds] = React.useState<string[] | undefined>(undefined);
+  const [showSpotlightModal, setShowSpotlightModal] = React.useState(false);
+
+  const alumniPool = React.useMemo(
+    () =>
+      members.filter(
+        (m) => m.status === MemberStatus.ALUMNI || m.status === MemberStatus.FORMER_PUO
+      ),
+    [members]
+  );
+
+  const defaultSpotlightFallbackIds = React.useMemo(
+    () =>
+      members
+        .filter((m) => m.status === MemberStatus.ALUMNI)
+        .slice(0, 3)
+        .map((m) => m.id),
+    [members]
+  );
 
   // States for forms
   const [homepage, setHomepage] = React.useState({
@@ -94,6 +115,9 @@ export default function CmsSettingsPanel({ onRefresh, currentUser }: CmsSettings
             mottoEnglish: homeData.mottoEnglish || "Knowledge, Discipline, Unity",
             mottoBengali: homeData.mottoBengali || "জ্ঞান, শৃঙ্খলা, একতা",
           });
+          setAlumniSpotlightIds(
+            Array.isArray(homeData.alumniSpotlightIds) ? homeData.alumniSpotlightIds : undefined
+          );
         }
 
         const aboutData = await getSingleDocument("settings", "about");
@@ -476,6 +500,73 @@ export default function CmsSettingsPanel({ onRefresh, currentUser }: CmsSettings
                     <span>{loading ? "SAVING..." : "Save Homepage"}</span>
                   </button>
                 </div>
+
+                {/* Alumni Spotlight Selection & Custom Order */}
+                <div className="mt-6 pt-5 border-t border-slate-200 dark:border-slate-800 space-y-3">
+                  <div className="flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+                    <div>
+                      <h4 className="font-display font-black text-slate-900 dark:text-white uppercase tracking-wider text-[11px] flex items-center space-x-1.5">
+                        <Star className="h-3.5 w-3.5 text-amber-500" />
+                        <span>Home Alumni Spotlight Selection & Order</span>
+                      </h4>
+                      <p className="text-[11px] text-slate-500 dark:text-slate-400 mt-0.5">
+                        Only the alumni selected here will appear in the Proud Alumni Spotlight section on the Home page, in exact #1–#N order.
+                      </p>
+                    </div>
+                    <button
+                      type="button"
+                      onClick={() => setShowSpotlightModal(true)}
+                      className="bg-amber-500 hover:bg-amber-600 text-slate-950 px-4 py-2 rounded-lg font-mono font-black uppercase text-[10px] tracking-wider inline-flex items-center space-x-1.5 cursor-pointer whitespace-nowrap shrink-0 shadow-xs"
+                    >
+                      <Users className="h-3.5 w-3.5" />
+                      <span>Manage Spotlight Order</span>
+                    </button>
+                  </div>
+
+                  {(() => {
+                    const pool = members.filter(
+                      (m) => m.status === MemberStatus.ALUMNI || m.status === MemberStatus.FORMER_PUO
+                    );
+                    const byId = new Map(pool.map((m) => [m.id, m]));
+                    if (!Array.isArray(alumniSpotlightIds)) {
+                      return (
+                        <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          Default mode active (showing first 3 Alumni). Click "Manage Spotlight Order" to curate and reorder profiles.
+                        </div>
+                      );
+                    }
+                    const ordered = alumniSpotlightIds
+                      .map((id) => byId.get(id))
+                      .filter((m): m is Member => Boolean(m));
+                    if (ordered.length === 0) {
+                      return (
+                        <div className="p-3 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 text-[11px] font-mono text-slate-500 dark:text-slate-400">
+                          0 alumni selected (Spotlight cards are currently hidden on Home).
+                        </div>
+                      );
+                    }
+                    return (
+                      <div className="flex flex-wrap gap-2">
+                        {ordered.map((alum, idx) => (
+                          <div
+                            key={alum.id}
+                            className="inline-flex items-center space-x-2 px-2.5 py-1.5 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800"
+                          >
+                            <span className="px-1.5 py-0.5 rounded bg-amber-500 text-slate-950 font-mono font-black text-[10px]">
+                              #{idx + 1}
+                            </span>
+                            <span className="font-semibold text-[11px] text-slate-800 dark:text-slate-200">
+                              {alum.fullName}
+                            </span>
+                            <span className="text-[10px] font-mono text-slate-400">
+                              ({alum.rank})
+                            </span>
+                          </div>
+                        ))}
+                      </div>
+                    );
+                  })()}
+                </div>
               </form>
             )}
 
@@ -694,6 +785,23 @@ export default function CmsSettingsPanel({ onRefresh, currentUser }: CmsSettings
           </>
         )}
       </div>
+
+      <AlumniSpotlightModal
+        isOpen={showSpotlightModal}
+        onClose={() => setShowSpotlightModal(false)}
+        alumniPool={alumniPool}
+        currentIds={alumniSpotlightIds}
+        defaultFallbackIds={defaultSpotlightFallbackIds}
+        currentUser={currentUser}
+        onSaved={(savedIds) => {
+          setAlumniSpotlightIds(savedIds);
+          showToast(
+            `Home Alumni Spotlight updated (${savedIds.length} profile${savedIds.length === 1 ? "" : "s"}).`,
+            "success"
+          );
+          onRefresh();
+        }}
+      />
     </div>
   );
 }

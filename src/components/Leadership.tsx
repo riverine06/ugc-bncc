@@ -61,6 +61,101 @@ const DEFAULT_LEADERSHIP: LeadershipData = {
   references: []
 };
 
+function BufferedOrderInput({
+  value,
+  onCommit,
+}: {
+  value: number;
+  onCommit: (nextValue: number) => void;
+}) {
+  const [draft, setDraft] = React.useState<string>(String(value ?? 0));
+  const [focused, setFocused] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!focused) {
+      setDraft(String(value ?? 0));
+    }
+  }, [value, focused]);
+
+  const commit = () => {
+    const parsed = parseInt(draft, 10);
+    if (!Number.isNaN(parsed) && parsed !== value) {
+      onCommit(parsed);
+    } else if (Number.isNaN(parsed)) {
+      setDraft(String(value ?? 0));
+    }
+  };
+
+  return (
+    <input
+      type="number"
+      value={draft}
+      onFocus={() => setFocused(true)}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        setFocused(false);
+        commit();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          (e.currentTarget as HTMLInputElement).blur();
+        } else if (e.key === "Escape") {
+          setDraft(String(value ?? 0));
+          setFocused(false);
+          (e.currentTarget as HTMLInputElement).blur();
+        }
+      }}
+      className="w-14 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 focus:border-amber-500 rounded text-center py-0.5 text-[10px] font-mono focus:outline-none"
+      title="Type order number and press Enter or click outside to save"
+    />
+  );
+}
+
+function BufferedPositionInput({
+  value,
+  onCommit,
+}: {
+  value: string;
+  onCommit: (nextValue: string) => void;
+}) {
+  const [draft, setDraft] = React.useState<string>(value || "");
+  const [focused, setFocused] = React.useState(false);
+
+  React.useEffect(() => {
+    if (!focused) {
+      setDraft(value || "");
+    }
+  }, [value, focused]);
+
+  const commit = () => {
+    const trimmed = draft.trim();
+    if (trimmed && trimmed !== value) {
+      onCommit(trimmed);
+    } else if (!trimmed) {
+      setDraft(value || "");
+    }
+  };
+
+  return (
+    <input
+      type="text"
+      value={draft}
+      onFocus={() => setFocused(true)}
+      onChange={(e) => setDraft(e.target.value)}
+      onBlur={() => {
+        setFocused(false);
+        commit();
+      }}
+      onKeyDown={(e) => {
+        if (e.key === "Enter") {
+          (e.currentTarget as HTMLInputElement).blur();
+        }
+      }}
+      className="bg-transparent border-b border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-amber-500 focus:outline-none py-0.5 font-bold text-xs"
+    />
+  );
+}
+
 export default function Leadership({ currentUser }: LeadershipProps) {
   const [data, setData] = React.useState<LeadershipData | null>(null);
   const [formerPUOs, setFormerPUOs] = React.useState<FormerPUO[]>([]);
@@ -751,11 +846,9 @@ export default function Leadership({ currentUser }: LeadershipProps) {
                     data?.references?.map((ref) => (
                       <tr key={ref.id} className="hover:bg-slate-50 dark:hover:bg-slate-950/20">
                         <td className="p-3 font-bold text-slate-800 dark:text-slate-200">
-                          <input
-                            type="text"
+                          <BufferedPositionInput
                             value={ref.position}
-                            onChange={(e) => handleUpdateReference(ref.id, { position: e.target.value })}
-                            className="bg-transparent border-b border-transparent hover:border-slate-300 dark:hover:border-slate-700 focus:border-amber-500 focus:outline-none py-0.5 font-bold text-xs"
+                            onCommit={(nextPosition) => handleUpdateReference(ref.id, { position: nextPosition })}
                           />
                         </td>
                         <td className="p-3">
@@ -786,11 +879,9 @@ export default function Leadership({ currentUser }: LeadershipProps) {
                           </select>
                         </td>
                         <td className="p-3 text-center">
-                          <input
-                            type="number"
+                          <BufferedOrderInput
                             value={ref.displayOrder}
-                            onChange={(e) => handleUpdateReference(ref.id, { displayOrder: Number(e.target.value) })}
-                            className="w-12 bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded text-center py-0.5 text-[10px] font-mono"
+                            onCommit={(nextOrder) => handleUpdateReference(ref.id, { displayOrder: nextOrder })}
                           />
                         </td>
                         <td className="p-3 text-right">

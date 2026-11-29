@@ -10,6 +10,7 @@ export enum UserRole {
   ALUMNI = "Alumni",
   VIEWER = "Viewer",
   EDITOR = "Editor",
+  MODERATOR = "Moderator",
   ADMIN = "Admin",
   SUPER_ADMIN = "Super Admin",
 }
@@ -219,8 +220,41 @@ export interface GalleryItem {
   date?: string;
   createdAt?: string;
   description?: string;
+  uploaderName?: string;
+  status?: "Pending" | "Approved" | "Rejected" | "pending" | "approved" | "rejected";
+  submissionId?: string;
+  referenceNumber?: string;
+  reviewedBy?: string;
+  reviewedAt?: string;
   eventId?: string;
   campId?: string;
+}
+
+export interface GallerySubmission {
+  id: string;
+  referenceNumber: string;
+  batchId: string;
+  title: string;
+  category: string;
+  description?: string;
+  contributorName: string;
+  contributorEmail?: string;
+  permissionConfirmed: boolean;
+  permissionConfirmedAt: string;
+  status: "pending" | "approved" | "rejected";
+  submittedAt: string;
+  createdAt: string;
+  driveFileId: string;
+  driveFolderPath: string;
+  fileName: string;
+  originalFileName: string;
+  fileMimeType: string;
+  fileSize: number;
+  reviewedBy?: string;
+  reviewedAt?: string;
+  rejectionReason?: string;
+  publishedGalleryId?: string;
+  publicImageUrl?: string;
 }
 
 export interface Announcement {
@@ -313,6 +347,7 @@ export interface HomepageSection {
   statsAchievements?: number;
   statsCampsAttended?: number;
   statsBloodUnits?: number;
+  alumniSpotlightIds?: string[];
 }
 
 export interface TrashItem {

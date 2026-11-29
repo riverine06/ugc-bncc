@@ -17,7 +17,7 @@ const fallbackConfig = {
 
 const metaEnv = (import.meta as any).env || {};
 
-const firebaseConfig = {
+export const firebaseConfig = {
   apiKey: metaEnv.VITE_FIREBASE_API_KEY || fallbackConfig.apiKey,
   authDomain: metaEnv.VITE_FIREBASE_AUTH_DOMAIN || fallbackConfig.authDomain,
   projectId: metaEnv.VITE_FIREBASE_PROJECT_ID || fallbackConfig.projectId,

@@ -1,16 +1,57 @@
 import React from "react";
-import { 
-  Plus, Image as ImageIcon, Trash2, Edit, Search, ArrowUpDown, ChevronLeft, ChevronRight, 
-  Copy, AlertTriangle, Loader2, X, Eye, UploadCloud, FolderKanban, Tent,
-  Cloud, HardDrive, ExternalLink, CheckCircle2
+import {
+  Plus,
+  Image as ImageIcon,
+  Trash2,
+  Edit,
+  Search,
+  ArrowUpDown,
+  ChevronLeft,
+  ChevronRight,
+  Copy,
+  AlertTriangle,
+  Loader2,
+  X,
+  Eye,
+  UploadCloud,
+  FolderKanban,
+  Tent,
+  Cloud,
+  HardDrive,
+  ExternalLink,
+  CheckCircle2,
+  Check,
+  XCircle,
+  Clock,
+  User as UserIcon,
+  ShieldCheck,
+  Mail,
+  Hash,
 } from "lucide-react";
-import { subscribeToCollection, createDocument, updateDocument, softDeleteRecord, generateId } from "../../firebaseService";
+import {
+  subscribeToCollection,
+  createDocument,
+  updateDocument,
+  deleteDocument,
+  softDeleteRecord,
+  removeLocalCacheItem,
+  updateLocalCacheItem,
+  generateId,
+  logActivity,
+} from "../../firebaseService";
 import { auth, uploadFileToStorage } from "../../firebase";
 import { validateImageFile } from "../../utils/fileValidation";
-import { authService, isGoogleDriveConnected } from "../../services/auth";
+import {
+  authService,
+  getGoogleAccessToken,
+  isGoogleDriveConnected,
+  isSuperAdminOnly,
+} from "../../services/auth";
+import { User } from "../../types";
 
 interface GalleryCMSProps {
   onRefresh: () => void;
+  currentUser?: User | null;
 }
 
 interface ToastMessage {
@@ -25,8 +66,164 @@ interface ConfirmConfig {
   onConfirm: () => void;
 }
 
-export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
-  const [photos, setPhotos] = React.useState<any[]>([]);
+function normalizeStatus(raw?: string): "Pending" | "Approved" | "Rejected" {
+  const clean = (raw || "").toLowerCase().trim();
+  if (clean === "pending") return "Pending";
+  if (clean === "rejected") return "Rejected";
+  return "Approved";
+}
+
+function formatBytes(bytes?: number): string {
+  if (!bytes || bytes <= 0) return "";
+  if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`;
+  return `${(bytes / (1024 * 1024)).toFixed(1)} MB`;
+}
+
+/**
+ * Renders either a public Gallery image URL or an authenticated proxy preview
+ * for private Pending/Rejected guest submissions stored in Google Drive.
+ */
+function GalleryMediaImage({
+  item,
+  alt,
+  className,
+}: {
+  item: any;
+  alt: string;
+  className: string;
+}) {
+  const status = normalizeStatus(item.status);
+  const directUrl = item.publicImageUrl || item.imageUrl || "";
+  const needsPrivateProxy = item._source === "submission" && status !== "Approved";
+
+  const [blobUrl, setBlobUrl] = React.useState<string>("");
+  const [loadingProxy, setLoadingProxy] = React.useState<boolean>(needsPrivateProxy);
+  const [proxyError, setProxyError] = React.useState<string | null>(null);
+  const [imgError, setImgError] = React.useState<boolean>(false);
+
+  React.useEffect(() => {
+    setImgError(false);
+  }, [directUrl, blobUrl, item.id]);
+
+  React.useEffect(() => {
+    if (!needsPrivateProxy) {
+      setBlobUrl("");
+      setLoadingProxy(false);
+      setProxyError(null);
+      return;
+    }
+
+    let cancelled = false;
+    let createdObjectUrl = "";
+
+    const loadPrivatePreview = async () => {
+      setLoadingProxy(true);
+      setProxyError(null);
+      try {
+        const idToken = await auth.currentUser?.getIdToken();
+        if (!idToken) {
+          throw new Error("Admin sign-in required for private preview.");
+        }
+        const headers: Record<string, string> = {
+          "X-Firebase-Auth": idToken,
+        };
+        const driveToken = getGoogleAccessToken();
+        if (driveToken) {
+          headers["Authorization"] = `Bearer ${driveToken}`;
+        }
+
+        const res = await fetch(
+          `/api/gallery/submissions/${encodeURIComponent(item.id)}/preview`,
+          { headers }
+        );
+        if (!res.ok) {
+          const errBody = await res.json().catch(() => ({}));
+          throw new Error(errBody.error || `Preview unavailable (${res.status})`);
+        }
+        const blob = await res.blob();
+        createdObjectUrl = URL.createObjectURL(blob);
+        if (!cancelled) {
+          setBlobUrl(createdObjectUrl);
+        } else {
+          URL.revokeObjectURL(createdObjectUrl);
+        }
+      } catch (err: any) {
+        if (!cancelled) {
+          setProxyError(err?.message || "Private preview unavailable");
+        }
+      } finally {
+        if (!cancelled) {
+          setLoadingProxy(false);
+        }
+      }
+    };
+
+    loadPrivatePreview();
+
+    return () => {
+      cancelled = true;
+      if (createdObjectUrl) {
+        try {
+          URL.revokeObjectURL(createdObjectUrl);
+        } catch {
+          // ignore
+        }
+      }
+    };
+  }, [item.id, item.driveFileId, needsPrivateProxy]);
+
+  if (!needsPrivateProxy) {
+    if (!directUrl || imgError) {
+      return (
+        <div className="w-full h-full flex flex-col items-center justify-center p-4 text-slate-400 bg-slate-950">
+          <ImageIcon className="h-7 w-7 mb-1 opacity-50" />
+          <span className="font-mono text-[9px] uppercase">
+            {imgError ? "Preview Unavailable" : "No Preview URL"}
+          </span>
+        </div>
+      );
+    }
+    return (
+      <img
+        src={directUrl}
+        alt={alt}
+        className={className}
+        referrerPolicy="no-referrer"
+        onError={() => setImgError(true)}
+      />
+    );
+  }
+
+  if (loadingProxy) {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center p-4 text-amber-400/80 bg-slate-950">
+        <Loader2 className="h-5 w-5 animate-spin mb-1.5" />
+        <span className="font-mono text-[9px] uppercase tracking-wider">Loading Private Drive Asset</span>
+      </div>
+    );
+  }
+
+  if (proxyError || !blobUrl || imgError) {
+    return (
+      <div className="w-full h-full flex flex-col items-center justify-center p-4 text-center text-slate-400 bg-slate-950">
+        <Cloud className="h-6 w-6 mb-1.5 text-amber-500/60" />
+        <span className="font-mono text-[9px] leading-tight text-slate-300 max-w-[190px]">
+          {proxyError || "Private Drive asset unavailable"}
+        </span>
+      </div>
+    );
+  }
+
+  return <img src={blobUrl} alt={alt} className={className} onError={() => setImgError(true)} />;
+}
+
+export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) {
+  const isSuperAdmin = isSuperAdminOnly(currentUser?.role);
+  const reviewerEmail = currentUser?.email || auth.currentUser?.email || "Staff";
+  const reviewerId = currentUser?.id || auth.currentUser?.uid || "staff";
+
+  const [galleryDocs, setGalleryDocs] = React.useState<any[]>([]);
+  const [submissionDocs, setSubmissionDocs] = React.useState<any[]>([]);
   const [events, setEvents] = React.useState<any[]>([]);
   const [camps, setCamps] = React.useState<any[]>([]);
   const [loading, setLoading] = React.useState(false);
@@ -35,35 +232,65 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
 
   // Search, Filters, Sorting, Selection, Pagination
   const [searchTerm, setSearchTerm] = React.useState("");
+  const [statusFilter, setStatusFilter] = React.useState<"All" | "Pending" | "Approved" | "Rejected">("All");
   const [categoryFilter, setCategoryFilter] = React.useState<string>("All");
-  const [sortBy, setSortBy] = React.useState<"title" | "category">("title");
-  const [sortOrder, setSortOrder] = React.useState<"asc" | "desc">("asc");
+  const [sortBy, setSortBy] = React.useState<"date" | "title" | "category">("date");
+  const [sortOrder, setSortOrder] = React.useState<"asc" | "desc">("desc");
   const [selectedIds, setSelectedIds] = React.useState<string[]>([]);
   const [currentPage, setCurrentPage] = React.useState(1);
-  const [itemsPerPage, setItemsPerPage] = React.useState(6);
+  const [itemsPerPage] = React.useState(6);
+  const [moderatingId, setModeratingId] = React.useState<string | null>(null);
+  const [rejectionReason, setRejectionReason] = React.useState<string>("");
 
   // Image Lightbox state
-  const [lightboxUrl, setLightboxUrl] = React.useState<string | null>(null);
-  const [lightboxTitle, setLightboxTitle] = React.useState<string>("");
+  const [lightboxPhoto, setLightboxPhoto] = React.useState<any | null>(null);
 
   // Toast & Confirm state
   const [toasts, setToasts] = React.useState<ToastMessage[]>([]);
   const [confirmDialog, setConfirmDialog] = React.useState<ConfirmConfig | null>(null);
+  const [confirmBusy, setConfirmBusy] = React.useState(false);
 
   // Drag & drop highlight state & upload progress
   const [isDragActive, setIsDragActive] = React.useState(false);
   const [uploadProgress, setUploadProgress] = React.useState<number | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
-  // Google Drive Integration State
+  // Google Drive Integration State (Super Admin controls, server health check for staff queue)
   const [driveConnected, setDriveConnected] = React.useState<boolean>(isGoogleDriveConnected());
   const [connectingDrive, setConnectingDrive] = React.useState<boolean>(false);
 
-  React.useEffect(() => {
-    const checkDrive = () => setDriveConnected(isGoogleDriveConnected());
-    window.addEventListener("focus", checkDrive);
-    return () => window.removeEventListener("focus", checkDrive);
+  const checkDriveStatus = React.useCallback(async () => {
+    try {
+      const localToken = getGoogleAccessToken();
+      const headers: Record<string, string> = {};
+      if (localToken) {
+        headers["Authorization"] = `Bearer ${localToken}`;
+      }
+      const res = await fetch("/api/drive/status?verify=1", { headers });
+      if (res.ok) {
+        const data = await res.json();
+        setDriveConnected(Boolean(data.connected));
+        return;
+      }
+    } catch {
+      // ignore
+    }
+    setDriveConnected(isGoogleDriveConnected());
   }, []);
+
+  React.useEffect(() => {
+    checkDriveStatus();
+    window.addEventListener("focus", checkDriveStatus);
+    return () => window.removeEventListener("focus", checkDriveStatus);
+  }, [checkDriveStatus]);
+
+  const showToast = (message: string, type: "success" | "error" | "info" = "success") => {
+    const id = generateId("tst");
+    setToasts((prev) => [...prev, { id, message, type }]);
+    setTimeout(() => {
+      setToasts((prev) => prev.filter((t) => t.id !== id));
+    }, 4500);
+  };
 
   const handleConnectDrive = async () => {
     setConnectingDrive(true);
@@ -71,7 +298,7 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
       const token = await authService.requestGoogleDriveAuthorization();
       if (token) {
         setDriveConnected(true);
-        showToast("Google Drive connected! Uploads will now save into My Drive > UGC BNCC > Public > Gallery", "success");
+        showToast("Google Drive connected for community archive & official uploads.", "success");
       } else {
         showToast("Google Drive authorization was not granted.", "error");
       }
@@ -88,44 +315,71 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
     imageUrl: "",
     category: "Drill",
     description: "",
+    uploaderName: "",
     eventId: "",
     campId: "",
   });
 
-  const showToast = (message: string, type: "success" | "error" | "info" = "success") => {
-    const id = generateId("tst");
-    setToasts((prev) => [...prev, { id, message, type }]);
-    setTimeout(() => {
-      setToasts((prev) => prev.filter((t) => t.id !== id));
-    }, 4000);
-  };
-
   React.useEffect(() => {
     setLoading(true);
-    const unsub = subscribeToCollection<any>("gallery", (data) => {
-      setPhotos(data);
+    const unsubGallery = subscribeToCollection<any>("gallery", (data) => {
+      setGalleryDocs(data || []);
+      setLoading(false);
+    });
+    const unsubSubmissions = subscribeToCollection<any>("gallery_submissions", (data) => {
+      setSubmissionDocs(data || []);
       setLoading(false);
     });
     const unsubEvents = subscribeToCollection<any>("events", (data) => {
-      setEvents(data);
+      setEvents(data || []);
     });
     const unsubCamps = subscribeToCollection<any>("camps", (data) => {
-      setCamps(data);
+      setCamps(data || []);
     });
     return () => {
-      unsub();
+      unsubGallery();
+      unsubSubmissions();
       unsubEvents();
       unsubCamps();
     };
   }, []);
 
+  // Merge guest submissions + official gallery documents without double-counting approved guest submissions
+  const photos = React.useMemo(() => {
+    const publishedGalleryIdsFromSubmissions = new Set(
+      submissionDocs
+        .map((s) => s.publishedGalleryId)
+        .filter((v): v is string => typeof v === "string" && v.length > 0)
+    );
+
+    const normalizedSubmissions = submissionDocs.map((s) => ({
+      ...s,
+      _source: "submission" as const,
+      uploaderName: s.contributorName || s.uploaderName || "Community Contributor",
+      imageUrl: s.publicImageUrl || "",
+      date: s.submittedAt ? String(s.submittedAt).split("T")[0] : s.date || "",
+      status: normalizeStatus(s.status),
+    }));
+
+    const standaloneGalleryDocs = galleryDocs
+      .filter((g) => !g.submissionId && !publishedGalleryIdsFromSubmissions.has(g.id))
+      .map((g) => ({
+        ...g,
+        _source: "gallery" as const,
+        status: normalizeStatus(g.status),
+      }));
+
+    return [...normalizedSubmissions, ...standaloneGalleryDocs];
+  }, [submissionDocs, galleryDocs]);
+
   const handleStartEdit = (photo: any) => {
     setEditingPhoto(photo);
     setForm({
-      title: photo.title,
-      imageUrl: photo.imageUrl,
+      title: photo.title || "",
+      imageUrl: photo.publicImageUrl || photo.imageUrl || "",
       category: photo.category || "Drill",
       description: photo.description || "",
+      uploaderName: photo.uploaderName || photo.contributorName || "",
       eventId: photo.eventId || "",
       campId: photo.campId || "",
     });
@@ -140,6 +394,7 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
       imageUrl: "",
       category: "Drill",
       description: "",
+      uploaderName: "",
       eventId: "",
       campId: "",
     });
@@ -147,24 +402,69 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
 
   const handleCreateOrUpdate = async (e: React.FormEvent) => {
     e.preventDefault();
-    if (!form.title || !form.imageUrl) {
+    if (!form.title || (!form.imageUrl && editingPhoto?._source !== "submission")) {
       showToast("Please provide at least a title and image URL link.", "error");
       return;
     }
 
     try {
+      const nowIso = new Date().toISOString();
+      const uploaderValue = form.uploaderName.trim() || reviewerEmail || "UGC BNCC Command";
       if (editingPhoto) {
-        await updateDocument("gallery", editingPhoto.id, {
-          ...form,
-        });
+        if (editingPhoto._source === "submission") {
+          await updateDocument("gallery_submissions", editingPhoto.id, {
+            title: form.title,
+            category: form.category,
+            description: form.description,
+          });
+          if (editingPhoto.publishedGalleryId) {
+            await updateDocument("gallery", editingPhoto.publishedGalleryId, {
+              title: form.title,
+              category: form.category,
+              description: form.description,
+            });
+          }
+        } else {
+          await updateDocument("gallery", editingPhoto.id, {
+            ...form,
+            uploaderName: uploaderValue,
+            status: editingPhoto.status || "Approved",
+          });
+        }
+        await logActivity(
+          reviewerId,
+          reviewerEmail,
+          "UPDATE_GALLERY_PHOTO",
+          editingPhoto._source === "submission" ? "gallery_submissions" : "gallery",
+          editingPhoto.id,
+          `Updated gallery photo "${form.title}"`
+        );
         showToast("Gallery photo entry updated successfully!", "success");
       } else {
         const id = generateId("gal");
-        await createDocument("gallery", {
-          ...form,
+        await createDocument(
+          "gallery",
+          {
+            ...form,
+            uploaderName: uploaderValue,
+            status: "Approved",
+            reviewedBy: reviewerEmail,
+            reviewedAt: nowIso,
+            date: nowIso.split("T")[0],
+            createdAt: nowIso,
+            id,
+          },
+          id
+        );
+        await logActivity(
+          reviewerId,
+          reviewerEmail,
+          "CREATE_GALLERY_PHOTO",
+          "gallery",
           id,
-        }, id);
-        showToast("Gallery photo successfully registered!", "success");
+          `Published official gallery photo "${form.title}"`
+        );
+        showToast("Gallery photo published directly!", "success");
       }
       handleCancelEdit();
       setShowForm(false);
@@ -174,13 +474,226 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
     }
   };
 
+  const executeServerModeration = async (
+    photo: any,
+    action: "approve" | "reject" | "delete",
+    reason?: string
+  ) => {
+    const idToken = await auth.currentUser?.getIdToken();
+    if (!idToken) {
+      throw new Error("Administrator session required.");
+    }
+
+    const headers: Record<string, string> = {
+      "Content-Type": "application/json",
+      "X-Firebase-Auth": idToken,
+    };
+    const driveToken = getGoogleAccessToken();
+    if (driveToken) {
+      headers["Authorization"] = `Bearer ${driveToken}`;
+    }
+
+    const res = await fetch(
+      `/api/gallery/submissions/${encodeURIComponent(photo.id)}/moderate`,
+      {
+        method: "POST",
+        headers,
+        body: JSON.stringify({ action, reason }),
+      }
+    );
+
+    const data = await res.json().catch(() => ({}));
+    if (!res.ok) {
+      throw new Error(data.error || `Moderation failed (HTTP ${res.status})`);
+    }
+    return data;
+  };
+
+  const removeSubmissionFromLocalState = (photo: any) => {
+    const publishedId =
+      String(photo.publishedGalleryId || "").trim() ||
+      `gal_${String(photo.id).replace(/^sub_/, "")}`;
+    removeLocalCacheItem("gallery_submissions", photo.id);
+    removeLocalCacheItem("gallery", publishedId);
+    setSubmissionDocs((prev) => prev.filter((s) => s.id !== photo.id));
+    setGalleryDocs((prev) => prev.filter((g) => g.id !== publishedId));
+    setSelectedIds((prev) => prev.filter((item) => item !== photo.id));
+    if (lightboxPhoto?.id === photo.id) {
+      setLightboxPhoto(null);
+    }
+  };
+
+  const deleteSubmissionWithFallback = async (photo: any) => {
+    try {
+      await executeServerModeration(photo, "delete");
+    } catch (serverErr: any) {
+      // Fallback to direct Firestore deletion for Admin/Moderator when server/Drive is unreachable
+      const publishedId =
+        String(photo.publishedGalleryId || "").trim() ||
+        `gal_${String(photo.id).replace(/^sub_/, "")}`;
+      try {
+        await deleteDocument("gallery_submissions", photo.id);
+        await deleteDocument("gallery", publishedId).catch(() => {});
+        await logActivity(
+          reviewerId,
+          reviewerEmail,
+          "DELETE_GUEST_GALLERY_SUBMISSION",
+          "gallery_submissions",
+          photo.id,
+          `Deleted guest submission ${photo.referenceNumber || photo.id} ("${photo.title}")`
+        ).catch(() => {});
+      } catch {
+        throw serverErr;
+      }
+    }
+    removeSubmissionFromLocalState(photo);
+  };
+
+  const handleApprovePhoto = async (photo: any) => {
+    setModeratingId(photo.id);
+    try {
+      if (photo._source === "submission") {
+        const result = await executeServerModeration(photo, "approve");
+        const updatedPatch = {
+          status: "approved",
+          publishedGalleryId: result.publishedGalleryId,
+          publicImageUrl: result.publicImageUrl,
+          reviewedBy: result.reviewedBy,
+          reviewedAt: result.reviewedAt,
+          driveFolderPath: "UGC BNCC/Public/Gallery",
+        };
+        updateLocalCacheItem("gallery_submissions", photo.id, updatedPatch);
+        setSubmissionDocs((prev) =>
+          prev.map((s) => (s.id === photo.id ? { ...s, ...updatedPatch } : s))
+        );
+        if (lightboxPhoto?.id === photo.id) {
+          setLightboxPhoto({
+            ...photo,
+            ...updatedPatch,
+            status: "Approved",
+            imageUrl: result.publicImageUrl,
+          });
+        }
+        showToast(`"${photo.title}" moved to Public Gallery on Google Drive and published!`, "success");
+      } else {
+        const nowIso = new Date().toISOString();
+        await updateDocument("gallery", photo.id, {
+          status: "Approved",
+          reviewedBy: reviewerEmail,
+          reviewedAt: nowIso,
+        });
+        await logActivity(
+          reviewerId,
+          reviewerEmail,
+          "APPROVE_GALLERY_PHOTO",
+          "gallery",
+          photo.id,
+          `Approved & published visitor upload "${photo.title}" by ${photo.uploaderName || "Visitor"}`
+        );
+        if (lightboxPhoto?.id === photo.id) {
+          setLightboxPhoto({ ...photo, status: "Approved", reviewedBy: reviewerEmail, reviewedAt: nowIso });
+        }
+        showToast(`"${photo.title}" approved and published to the public gallery!`, "success");
+      }
+      onRefresh();
+    } catch (err: any) {
+      showToast(err?.message || "Failed to approve photo.", "error");
+    } finally {
+      setModeratingId(null);
+    }
+  };
+
+  const handleRejectPhoto = async (photo: any, reason?: string) => {
+    setModeratingId(photo.id);
+    try {
+      if (photo._source === "submission") {
+        const result = await executeServerModeration(photo, "reject", reason);
+        const publishedId =
+          String(photo.publishedGalleryId || "").trim() ||
+          `gal_${String(photo.id).replace(/^sub_/, "")}`;
+        const rejectedPatch: Record<string, any> = {
+          status: "rejected",
+          reviewedBy: result.reviewedBy || reviewerEmail,
+          reviewedAt: result.reviewedAt || new Date().toISOString(),
+          publishedGalleryId: "",
+          publicImageUrl: "",
+        };
+        if (reason?.trim()) {
+          rejectedPatch.rejectionReason = reason.trim();
+        }
+        if (result.driveSynced) {
+          rejectedPatch.driveFolderPath = "UGC BNCC/Community Submissions/Rejected";
+        }
+        updateLocalCacheItem("gallery_submissions", photo.id, rejectedPatch);
+        removeLocalCacheItem("gallery", publishedId);
+        setSubmissionDocs((prev) =>
+          prev.map((s) => (s.id === photo.id ? { ...s, ...rejectedPatch } : s))
+        );
+        setGalleryDocs((prev) => prev.filter((g) => g.id !== publishedId));
+        if (lightboxPhoto?.id === photo.id) {
+          setLightboxPhoto({
+            ...photo,
+            ...rejectedPatch,
+            status: "Rejected",
+          });
+        }
+        setRejectionReason("");
+        showToast(
+          result.driveSynced
+            ? `"${photo.title}" rejected and kept private in Community Submissions/Rejected.`
+            : `"${photo.title}" marked as Rejected and removed from pending queue.`,
+          "info"
+        );
+      } else {
+        const nowIso = new Date().toISOString();
+        await updateDocument("gallery", photo.id, {
+          status: "Rejected",
+          reviewedBy: reviewerEmail,
+          reviewedAt: nowIso,
+        });
+        await logActivity(
+          reviewerId,
+          reviewerEmail,
+          "REJECT_GALLERY_PHOTO",
+          "gallery",
+          photo.id,
+          `Rejected visitor upload "${photo.title}" by ${photo.uploaderName || "Visitor"}`
+        );
+        setGalleryDocs((prev) =>
+          prev.map((g) =>
+            g.id === photo.id ? { ...g, status: "Rejected", reviewedBy: reviewerEmail, reviewedAt: nowIso } : g
+          )
+        );
+        if (lightboxPhoto?.id === photo.id) {
+          setLightboxPhoto({ ...photo, status: "Rejected", reviewedBy: reviewerEmail, reviewedAt: nowIso });
+        }
+        showToast(`"${photo.title}" marked as Rejected and hidden from public gallery.`, "info");
+      }
+      onRefresh();
+    } catch (err: any) {
+      showToast(err?.message || "Failed to reject photo.", "error");
+    } finally {
+      setModeratingId(null);
+    }
+  };
+
   const handleDuplicate = async (photo: any) => {
+    if (photo._source === "submission" && normalizeStatus(photo.status) !== "Approved") {
+      showToast("Approve a guest submission before duplicating into official gallery.", "info");
+      return;
+    }
     try {
       const id = generateId("gal");
       const duplicateData = {
-        ...photo,
-        id,
         title: `${photo.title} (Copy)`,
+        imageUrl: photo.publicImageUrl || photo.imageUrl,
+        category: photo.category,
+        description: photo.description || "",
+        uploaderName: photo.uploaderName || reviewerEmail,
+        status: "Approved",
+        date: photo.date || new Date().toISOString().split("T")[0],
+        createdAt: new Date().toISOString(),
+        id,
       };
       await createDocument("gallery", duplicateData, id);
       showToast(`Duplicated "${photo.title}" successfully`, "success");
@@ -190,54 +703,89 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
     }
   };
 
-  const handleDelete = (id: string, title: string) => {
+  const handleDelete = (photo: any) => {
+    const isGuestSub = photo._source === "submission";
     setConfirmDialog({
-      title: "Soft Delete Photo Asset",
-      message: `Are you sure you want to move photo "${title}" to the Recycle Bin?`,
+      title: isGuestSub ? "Delete Guest Submission" : "Soft Delete Photo Asset",
+      message: isGuestSub
+        ? `Permanently delete guest submission "${photo.title}" (${photo.referenceNumber || photo.id}) from moderation records (and Google Drive if connected)?`
+        : `Are you sure you want to move photo "${photo.title}" to the Recycle Bin?`,
       onConfirm: async () => {
+        setConfirmBusy(true);
         try {
-          const photoToDel = photos.find((p) => p.id === id);
-          if (photoToDel) {
-            await softDeleteRecord("gallery", id, title, photoToDel, auth.currentUser?.email || "admin@ugcbncc.org", auth.currentUser?.uid || "admin");
-            showToast(`Moved "${title}" to Recycle Bin`, "success");
-            setSelectedIds((prev) => prev.filter((item) => item !== id));
-            onRefresh();
+          if (isGuestSub) {
+            await deleteSubmissionWithFallback(photo);
+            showToast(`Deleted submission "${photo.title}".`, "success");
+          } else {
+            await softDeleteRecord(
+              "gallery",
+              photo.id,
+              photo.title,
+              photo,
+              auth.currentUser?.email || "admin@ugcbncc.org",
+              auth.currentUser?.uid || "admin"
+            );
+            removeLocalCacheItem("gallery", photo.id);
+            setGalleryDocs((prev) => prev.filter((g) => g.id !== photo.id));
+            setSelectedIds((prev) => prev.filter((item) => item !== photo.id));
+            if (lightboxPhoto?.id === photo.id) {
+              setLightboxPhoto(null);
+            }
+            showToast(`Moved "${photo.title}" to Recycle Bin`, "success");
           }
+          onRefresh();
         } catch (err: any) {
-          showToast(err.message, "error");
+          showToast(err?.message || "Failed to delete photo asset.", "error");
+        } finally {
+          setConfirmBusy(false);
+          setConfirmDialog(null);
         }
-        setConfirmDialog(null);
-      }
+      },
     });
   };
 
   const handleBulkDelete = () => {
     if (selectedIds.length === 0) return;
     setConfirmDialog({
-      title: "Bulk Soft Delete Gallery Assets",
-      message: `Are you sure you want to move ${selectedIds.length} selected photos to the Recycle Bin?`,
+      title: "Bulk Remove Selected Media Assets",
+      message: `Remove ${selectedIds.length} selected gallery entries (guest submissions will be deleted from the queue; official photos move to Recycle Bin)?`,
       onConfirm: async () => {
+        setConfirmBusy(true);
         try {
           let count = 0;
           for (const id of selectedIds) {
-            const photoToDel = photos.find((p) => p.id === id);
-            if (photoToDel) {
-              await softDeleteRecord("gallery", id, photoToDel.title, photoToDel, auth.currentUser?.email || "admin@ugcbncc.org", auth.currentUser?.uid || "admin");
-              count++;
+            const target = photos.find((p) => p.id === id);
+            if (!target) continue;
+            if (target._source === "submission") {
+              await deleteSubmissionWithFallback(target);
+            } else {
+              await softDeleteRecord(
+                "gallery",
+                id,
+                target.title,
+                target,
+                auth.currentUser?.email || "admin@ugcbncc.org",
+                auth.currentUser?.uid || "admin"
+              );
+              removeLocalCacheItem("gallery", id);
+              setGalleryDocs((prev) => prev.filter((g) => g.id !== id));
             }
+            count++;
           }
-          showToast(`Successfully moved ${count} photos to Recycle Bin`, "success");
+          showToast(`Successfully removed ${count} selected asset(s)`, "success");
           setSelectedIds([]);
           onRefresh();
         } catch (err: any) {
-          showToast(err.message, "error");
+          showToast(err?.message || "Failed to remove selected assets.", "error");
+        } finally {
+          setConfirmBusy(false);
+          setConfirmDialog(null);
         }
-        setConfirmDialog(null);
-      }
+      },
     });
   };
 
-  // Direct File Upload handling
+  // Direct File Upload handling for Official Admin Uploads
   const processSelectedFile = async (file: File) => {
     const validation = validateImageFile(file, 15 * 1024 * 1024);
     if (!validation.valid) {
@@ -252,26 +800,12 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
       });
       setForm((prev) => ({ ...prev, imageUrl: url }));
       setDriveConnected(true);
-      showToast(`Photo "${file.name}" uploaded to Google Drive (My Drive > UGC BNCC > Public > Gallery)!`, "success");
+      showToast(
+        `Photo "${file.name}" uploaded to Google Drive (My Drive > UGC BNCC > Public > Gallery)!`,
+        "success"
+      );
     } catch (err: any) {
-      console.warn("Storage upload failed/timed out, fallback to FileReader Data URL:", err);
-      setUploadProgress(60);
-      try {
-        const dataUrl = await new Promise<string>((resolve, reject) => {
-          const reader = new FileReader();
-          reader.onload = () => resolve(reader.result as string);
-          reader.onerror = (e) => reject(e);
-          reader.readAsDataURL(file);
-        });
-        setForm((prev) => ({ ...prev, imageUrl: dataUrl }));
-        setDriveConnected(false);
-        showToast(
-          `Image saved in database (Base64). Google Drive was not connected (click "Connect Google Drive" to sync files to your Google Drive).`,
-          "info"
-        );
-      } catch (readErr: any) {
-        showToast(`Failed to process image: ${err?.message || "Unknown error"}`, "error");
-      }
+      showToast(`Google Drive upload failed: ${err?.message || "Please verify Super Admin Drive connection."}`, "error");
     } finally {
       setUploadProgress(null);
     }
@@ -283,7 +817,6 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
     }
   };
 
-  // Drag & Drop Handling
   const handleDragOver = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragActive(true);
@@ -297,13 +830,12 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
   const handleDrop = (e: React.DragEvent) => {
     e.preventDefault();
     setIsDragActive(false);
-    
+
     if (e.dataTransfer.files && e.dataTransfer.files.length > 0) {
       processSelectedFile(e.dataTransfer.files[0]);
       return;
     }
 
-    // Check for dropped links or text
     const droppedUrl = e.dataTransfer.getData("text/uri-list") || e.dataTransfer.getData("text");
     if (droppedUrl && droppedUrl.startsWith("http")) {
       setForm((prev) => ({ ...prev, imageUrl: droppedUrl }));
@@ -319,36 +851,48 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
     );
   };
 
-  // Categories list matching Media Gallery
   const CATEGORIES = ["All", "Drill", "Parade", "Camp", "Social Activity", "Training", "National Events"];
 
-  // Filtered Photos List
+  const pendingCount = photos.filter((p) => normalizeStatus(p.status) === "Pending").length;
+  const approvedCount = photos.filter((p) => normalizeStatus(p.status) === "Approved").length;
+  const rejectedCount = photos.filter((p) => normalizeStatus(p.status) === "Rejected").length;
+
   const filteredPhotos = photos.filter((p) => {
     const s = searchTerm.toLowerCase();
-    const matchesSearch = 
-      p.title.toLowerCase().includes(s) ||
-      (p.description && p.description.toLowerCase().includes(s));
-    
-    if (!matchesSearch) return false;
+    const matchesSearch =
+      (p.title || "").toLowerCase().includes(s) ||
+      (p.description || "").toLowerCase().includes(s) ||
+      (p.uploaderName || "").toLowerCase().includes(s) ||
+      (p.contributorEmail || "").toLowerCase().includes(s) ||
+      (p.referenceNumber || "").toLowerCase().includes(s);
 
+    if (!matchesSearch) return false;
+    const itemStatus = normalizeStatus(p.status);
+    if (statusFilter === "All") {
+      if (itemStatus === "Rejected") return false;
+    } else if (itemStatus !== statusFilter) {
+      return false;
+    }
     if (categoryFilter !== "All" && p.category?.toLowerCase() !== categoryFilter.toLowerCase()) {
       return false;
     }
     return true;
   });
 
-  // Sorting
   const sortedPhotos = [...filteredPhotos].sort((a, b) => {
     let comp = 0;
-    if (sortBy === "title") {
-      comp = a.title.localeCompare(b.title);
+    if (sortBy === "date") {
+      const timeA = new Date(a.createdAt || a.submittedAt || a.date || 0).getTime() || 0;
+      const timeB = new Date(b.createdAt || b.submittedAt || b.date || 0).getTime() || 0;
+      comp = timeA - timeB;
+    } else if (sortBy === "title") {
+      comp = (a.title || "").localeCompare(b.title || "");
     } else if (sortBy === "category") {
       comp = (a.category || "").localeCompare(b.category || "");
     }
     return sortOrder === "asc" ? comp : -comp;
   });
 
-  // Pagination Math
   const totalItems = sortedPhotos.length;
   const totalPages = Math.ceil(totalItems / itemsPerPage) || 1;
   const startIndex = (currentPage - 1) * itemsPerPage;
@@ -356,7 +900,7 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
 
   React.useEffect(() => {
     setCurrentPage(1);
-  }, [searchTerm, categoryFilter, sortBy, sortOrder]);
+  }, [searchTerm, statusFilter, categoryFilter, sortBy, sortOrder]);
 
   const handleToggleSelectAll = () => {
     const pageIds = paginatedPhotos.map((p) => p.id);
@@ -375,17 +919,17 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
         {toasts.map((toast) => (
           <div
             key={toast.id}
-            className={`pointer-events-auto flex items-center space-x-2 px-4 py-3 rounded-lg shadow-lg text-white font-mono text-[11px] animate-slide-in-right ${
-              toast.type === "success" 
-                ? "bg-emerald-600 border border-emerald-500" 
-                : toast.type === "error" 
-                ? "bg-rose-600 border border-rose-500" 
+            className={`pointer-events-auto flex items-center space-x-2 px-4 py-3 rounded-lg shadow-lg text-white font-mono text-[11px] ${
+              toast.type === "success"
+                ? "bg-emerald-600 border border-emerald-500"
+                : toast.type === "error"
+                ? "bg-rose-600 border border-rose-500"
                 : "bg-slate-800 border border-slate-700"
             }`}
           >
             <span>{toast.message}</span>
-            <button 
-              onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))} 
+            <button
+              onClick={() => setToasts((prev) => prev.filter((t) => t.id !== toast.id))}
               className="text-white/60 hover:text-white cursor-pointer ml-2"
             >
               <X className="h-3 w-3" />
@@ -396,7 +940,7 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
 
       {/* Confirmation Overlay */}
       {confirmDialog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 max-w-md w-full shadow-2xl space-y-4">
             <div className="flex items-center space-x-3 text-amber-500">
               <AlertTriangle className="h-5 w-5" />
@@ -407,44 +951,194 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
             </p>
             <div className="flex justify-end gap-2.5 pt-2 font-mono">
               <button
+                type="button"
+                disabled={confirmBusy}
                 onClick={() => setConfirmDialog(null)}
-                className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-300 px-3.5 py-1.5 rounded text-[10px] font-bold uppercase cursor-pointer"
+                className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-300 px-3.5 py-1.5 rounded text-[10px] font-bold uppercase cursor-pointer disabled:opacity-50"
               >
                 CANCEL
               </button>
               <button
+                type="button"
+                disabled={confirmBusy}
                 onClick={confirmDialog.onConfirm}
-                className="bg-amber-500 hover:bg-amber-600 text-slate-950 px-4 py-1.5 rounded text-[10px] font-bold uppercase cursor-pointer"
+                className="bg-rose-600 hover:bg-rose-700 text-white px-4 py-1.5 rounded text-[10px] font-bold uppercase cursor-pointer disabled:opacity-50 flex items-center space-x-1.5"
               >
-                CONFIRM
+                {confirmBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+                <span>{confirmBusy ? "REMOVING..." : "CONFIRM"}</span>
               </button>
             </div>
           </div>
         </div>
       )}
 
-      {/* Fullscreen Lightbox Image Preview */}
-      {lightboxUrl && (
-        <div 
-          className="fixed inset-0 z-50 flex flex-col items-center justify-center bg-black/95 p-4 animate-fade-in"
-          onClick={() => setLightboxUrl(null)}
+      {/* Fullscreen Lightbox Image Preview with Moderation Actions */}
+      {lightboxPhoto && (
+        <div
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-sm p-4"
+          onClick={() => {
+            setLightboxPhoto(null);
+            setRejectionReason("");
+          }}
         >
-          <button 
-            className="absolute top-5 right-5 text-white/70 hover:text-white bg-slate-800/40 hover:bg-slate-800/80 p-2.5 rounded-full cursor-pointer"
-            onClick={() => setLightboxUrl(null)}
-          >
-            <X className="h-6 w-6" />
-          </button>
-          <img 
-            src={lightboxUrl} 
-            alt="Fullscreen preview" 
-            className="max-h-[80vh] max-w-full rounded-lg object-contain shadow-2xl border border-slate-800"
-            referrerPolicy="no-referrer"
+          <div
+            className="bg-slate-900 border border-slate-800 rounded-2xl max-w-3xl w-full max-h-[92vh] overflow-y-auto shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
-          />
-          <p className="text-slate-300 font-sans font-semibold mt-4 text-center max-w-2xl bg-slate-900/80 px-4 py-2 rounded-lg border border-slate-800">
-            {lightboxTitle}
-          </p>
+          >
+            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 gap-2">
+              <div className="flex items-center space-x-2.5 min-w-0">
+                <span
+                  className={`px-2 py-0.5 rounded font-mono text-[9px] font-bold uppercase shrink-0 ${
+                    normalizeStatus(lightboxPhoto.status) === "Pending"
+                      ? "bg-amber-500/20 text-amber-300 border border-amber-500/30"
+                      : normalizeStatus(lightboxPhoto.status) === "Rejected"
+                      ? "bg-rose-500/20 text-rose-300 border border-rose-500/30"
+                      : "bg-emerald-500/20 text-emerald-300 border border-emerald-500/30"
+                  }`}
+                >
+                  {normalizeStatus(lightboxPhoto.status)}
+                </span>
+                <h4 className="font-display font-bold text-white text-sm truncate">
+                  {lightboxPhoto.title}
+                </h4>
+              </div>
+              <button
+                className="text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 p-1.5 rounded-lg cursor-pointer shrink-0"
+                onClick={() => {
+                  setLightboxPhoto(null);
+                  setRejectionReason("");
+                }}
+              >
+                <X className="h-5 w-5" />
+              </button>
+            </div>
+
+            <div className="bg-black flex items-center justify-center p-2 min-h-[240px] max-h-[54vh]">
+              <GalleryMediaImage
+                item={lightboxPhoto}
+                alt={lightboxPhoto.title}
+                className="max-h-[50vh] max-w-full rounded object-contain"
+              />
+            </div>
+
+            <div className="p-5 space-y-4">
+              {/* Metadata summary */}
+              <div className="grid grid-cols-1 sm:grid-cols-2 gap-2.5 text-[11px] font-mono text-slate-300 bg-slate-950/70 p-3.5 rounded-xl border border-slate-800">
+                <div className="flex items-center space-x-2">
+                  <UserIcon className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                  <span className="truncate">
+                    Contributor: <strong className="text-white">{lightboxPhoto.uploaderName || "UGC BNCC Command"}</strong>
+                  </span>
+                </div>
+                {lightboxPhoto.contributorEmail && (
+                  <div className="flex items-center space-x-2">
+                    <Mail className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                    <span className="truncate">{lightboxPhoto.contributorEmail}</span>
+                  </div>
+                )}
+                {lightboxPhoto.referenceNumber && (
+                  <div className="flex items-center space-x-2">
+                    <Hash className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                    <span>Ref: <strong className="text-amber-300">{lightboxPhoto.referenceNumber}</strong></span>
+                  </div>
+                )}
+                <div className="flex items-center space-x-2">
+                  <Clock className="h-3.5 w-3.5 text-amber-400 shrink-0" />
+                  <span>
+                    {lightboxPhoto.category} &middot; {lightboxPhoto.date || lightboxPhoto.createdAt?.split("T")[0] || "N/A"}
+                    {lightboxPhoto.fileSize ? ` · ${formatBytes(lightboxPhoto.fileSize)}` : ""}
+                  </span>
+                </div>
+                {lightboxPhoto.driveFolderPath && (
+                  <div className="flex items-center space-x-2 sm:col-span-2 text-slate-400 text-[10px]">
+                    <Cloud className="h-3.5 w-3.5 text-emerald-400 shrink-0" />
+                    <span className="truncate">Drive Folder: {lightboxPhoto.driveFolderPath}</span>
+                  </div>
+                )}
+                {lightboxPhoto.permissionConfirmed && (
+                  <div className="flex items-center space-x-2 sm:col-span-2 text-emerald-400 text-[10px]">
+                    <ShieldCheck className="h-3.5 w-3.5 shrink-0" />
+                    <span>Contributor confirmed copyright / sharing permission</span>
+                  </div>
+                )}
+              </div>
+
+              {lightboxPhoto.description && (
+                <p className="text-slate-300 text-xs leading-relaxed bg-slate-950/70 p-3 rounded-lg border border-slate-800">
+                  {lightboxPhoto.description}
+                </p>
+              )}
+
+              {lightboxPhoto.reviewedBy && (
+                <div className="text-[10px] font-mono text-slate-400">
+                  Reviewed by {lightboxPhoto.reviewedBy}{" "}
+                  {lightboxPhoto.reviewedAt ? `on ${lightboxPhoto.reviewedAt.split("T")[0]}` : ""}
+                  {lightboxPhoto.rejectionReason ? ` · Note: ${lightboxPhoto.rejectionReason}` : ""}
+                </div>
+              )}
+
+              {/* Optional rejection note when Pending */}
+              {lightboxPhoto._source === "submission" && normalizeStatus(lightboxPhoto.status) !== "Rejected" && (
+                <div className="space-y-1">
+                  <label className="text-[10px] font-mono text-slate-400 uppercase">
+                    Rejection Note (Optional, internal log)
+                  </label>
+                  <input
+                    type="text"
+                    maxLength={250}
+                    value={rejectionReason}
+                    onChange={(e) => setRejectionReason(e.target.value)}
+                    placeholder="e.g., Duplicate upload or off-topic photo"
+                    className="w-full bg-slate-950 border border-slate-800 rounded-lg px-3 py-1.5 text-xs text-slate-200 focus:outline-none focus:border-amber-500"
+                  />
+                </div>
+              )}
+
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-2 border-t border-slate-800">
+                <button
+                  type="button"
+                  onClick={() => {
+                    const target = lightboxPhoto;
+                    setLightboxPhoto(null);
+                    handleDelete(target);
+                  }}
+                  className="px-3 py-1.5 rounded-lg border border-slate-700 text-slate-300 hover:text-rose-400 hover:border-rose-500/40 font-mono text-[10px] font-bold uppercase flex items-center space-x-1.5 cursor-pointer whitespace-nowrap"
+                >
+                  <Trash2 className="h-3.5 w-3.5" />
+                  <span>{lightboxPhoto._source === "submission" ? "Delete Submission" : "Move to Trash"}</span>
+                </button>
+
+                <div className="flex items-center space-x-2">
+                  {normalizeStatus(lightboxPhoto.status) !== "Rejected" && (
+                    <button
+                      type="button"
+                      disabled={moderatingId === lightboxPhoto.id}
+                      onClick={() => handleRejectPhoto(lightboxPhoto, rejectionReason)}
+                      className="px-3.5 py-1.5 rounded-lg bg-rose-600/20 hover:bg-rose-600 text-rose-300 hover:text-white border border-rose-500/40 font-mono text-[10px] font-bold uppercase flex items-center space-x-1.5 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <XCircle className="h-3.5 w-3.5" />
+                      <span>Reject</span>
+                    </button>
+                  )}
+                  {normalizeStatus(lightboxPhoto.status) !== "Approved" && (
+                    <button
+                      type="button"
+                      disabled={moderatingId === lightboxPhoto.id}
+                      onClick={() => handleApprovePhoto(lightboxPhoto)}
+                      className="px-4 py-1.5 rounded-lg bg-emerald-600 hover:bg-emerald-500 text-white font-mono text-[10px] font-bold uppercase flex items-center space-x-1.5 shadow-sm transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    >
+                      {moderatingId === lightboxPhoto.id ? (
+                        <Loader2 className="h-3.5 w-3.5 animate-spin" />
+                      ) : (
+                        <Check className="h-3.5 w-3.5" />
+                      )}
+                      <span>Approve &amp; Publish</span>
+                    </button>
+                  )}
+                </div>
+              </div>
+            </div>
+          </div>
         </div>
       )}
 
@@ -452,36 +1146,36 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
       <div className="flex flex-col md:flex-row gap-4 justify-between items-start md:items-center bg-white dark:bg-slate-900 p-4 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm">
         <div>
           <h3 className="font-display font-black text-slate-900 dark:text-white text-xs uppercase tracking-wider">
-            GALLERY ASSETS MANAGER
+            GALLERY ASSETS &amp; MODERATION QUEUE
           </h3>
           <p className="text-slate-400 text-[10px] mt-0.5">
-            Catalog official photos from campouts, drill operations, Victory Day parading, and civil actions.
+            Preview private guest Drive submissions, approve into the public gallery, reject, or manage official platoon archives.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2.5 w-full md:w-auto">
-          {/* Google Drive Status & Connect */}
-          {driveConnected ? (
-            <div className="flex items-center space-x-1.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold">
-              <Cloud className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
-              <span>Drive: <span className="text-emerald-600 dark:text-emerald-300">Connected</span></span>
-              <span className="hidden xl:inline text-[9px] text-emerald-600/70 font-normal ml-1">(&gt; UGC BNCC &gt; Public &gt; Gallery)</span>
-            </div>
-          ) : (
-            <button
-              type="button"
-              onClick={handleConnectDrive}
-              disabled={connectingDrive}
-              className="flex items-center space-x-1.5 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-300 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold transition cursor-pointer"
-              title="Connect Google Drive so uploaded photos save directly into your Google Drive"
-            >
-              {connectingDrive ? (
-                <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-500 shrink-0" />
-              ) : (
-                <Cloud className="h-3.5 w-3.5 text-amber-500 shrink-0" />
-              )}
-              <span>{connectingDrive ? "Connecting..." : "Connect Google Drive"}</span>
-            </button>
+          {/* Google Drive Status & Connect (Super Admin Only) */}
+          {isSuperAdmin && (
+            driveConnected ? (
+              <div className="flex items-center space-x-1.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold">
+                <Cloud className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
+                <span>Drive: <span className="text-emerald-600 dark:text-emerald-300">Connected</span></span>
+              </div>
+            ) : (
+              <button
+                type="button"
+                onClick={handleConnectDrive}
+                disabled={connectingDrive}
+                className="flex items-center space-x-1.5 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-300 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold transition cursor-pointer whitespace-nowrap"
+              >
+                {connectingDrive ? (
+                  <Loader2 className="h-3.5 w-3.5 animate-spin text-amber-500 shrink-0" />
+                ) : (
+                  <Cloud className="h-3.5 w-3.5 text-amber-500 shrink-0" />
+                )}
+                <span>{connectingDrive ? "Connecting..." : "Connect Google Drive"}</span>
+              </button>
+            )
           )}
 
           <button
@@ -489,7 +1183,7 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
               handleCancelEdit();
               setShowForm(!showForm);
             }}
-            className="w-full sm:w-auto bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-600 text-white dark:text-slate-950 font-mono font-extrabold uppercase px-4 py-2 rounded-lg flex items-center justify-center space-x-2 transition-all cursor-pointer text-[10px]"
+            className="w-full sm:w-auto bg-amber-500 hover:bg-amber-600 text-slate-950 font-mono font-extrabold uppercase px-4 py-2 rounded-lg flex items-center justify-center space-x-2 transition-all cursor-pointer text-[10px] whitespace-nowrap"
           >
             <Plus className="h-4 w-4" />
             <span>{showForm ? "Hide Register Form" : "REGISTER PHOTO ASSET"}</span>
@@ -497,31 +1191,92 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
         </div>
       </div>
 
+      {/* Pending Submissions Attention Banner */}
+      {pendingCount > 0 && statusFilter !== "Pending" && (
+        <div className="bg-amber-500/10 border border-amber-500/35 rounded-xl px-4 py-3 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-center space-x-2.5 text-amber-800 dark:text-amber-300">
+            <Clock className="h-4.5 w-4.5 text-amber-500 shrink-0" />
+            <span className="text-xs font-medium">
+              <strong>{pendingCount}</strong> guest {pendingCount === 1 ? "submission is" : "submissions are"} waiting in{" "}
+              <code className="font-mono text-[11px]">Pending Review</code> and stay private until approved.
+            </span>
+          </div>
+          <button
+            type="button"
+            onClick={() => setStatusFilter("Pending")}
+            className="px-3.5 py-1.5 rounded-lg bg-amber-500 hover:bg-amber-600 text-slate-950 font-mono font-bold text-[10px] uppercase tracking-wider shrink-0 cursor-pointer transition whitespace-nowrap"
+          >
+            Review Pending Uploads
+          </button>
+        </div>
+      )}
+
       <div className="grid grid-cols-1 lg:grid-cols-3 gap-6">
         {/* Main media assets panel */}
         <div className={`space-y-4 ${showForm ? "lg:col-span-2" : "lg:col-span-3"}`}>
-          {/* Filters controls bar */}
+          {/* Status Queue Tabs + Filters controls bar */}
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-lg p-4 space-y-3 shadow-sm">
+            {/* Status Filter Tabs */}
+            <div className="flex flex-wrap items-center gap-2 border-b border-slate-100 dark:border-slate-800 pb-3">
+              {(
+                [
+                  { key: "All", label: "All Media", count: pendingCount + approvedCount },
+                  { key: "Pending", label: "Pending Review", count: pendingCount },
+                  { key: "Approved", label: "Approved", count: approvedCount },
+                  { key: "Rejected", label: "Rejected", count: rejectedCount },
+                ] as const
+              ).map((tab) => (
+                <button
+                  key={tab.key}
+                  type="button"
+                  onClick={() => setStatusFilter(tab.key)}
+                  className={`px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold uppercase tracking-wider flex items-center space-x-1.5 transition cursor-pointer whitespace-nowrap ${
+                    statusFilter === tab.key
+                      ? tab.key === "Pending"
+                        ? "bg-amber-500 text-slate-950"
+                        : tab.key === "Approved"
+                        ? "bg-emerald-600 text-white"
+                        : tab.key === "Rejected"
+                        ? "bg-rose-600 text-white"
+                        : "bg-amber-500 text-slate-950"
+                      : "bg-slate-100 dark:bg-slate-800 text-slate-600 dark:text-slate-300 hover:bg-slate-200 dark:hover:bg-slate-700"
+                  }`}
+                >
+                  <span>{tab.label}</span>
+                  <span
+                    className={`px-1.5 py-0.2 rounded-full text-[9px] ${
+                      statusFilter === tab.key
+                        ? "bg-black/20 text-current"
+                        : tab.key === "Pending" && tab.count > 0
+                        ? "bg-amber-500 text-slate-950"
+                        : "bg-slate-200 dark:bg-slate-700 text-slate-700 dark:text-slate-300"
+                    }`}
+                  >
+                    {tab.count}
+                  </span>
+                </button>
+              ))}
+            </div>
+
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
               <div className="relative w-full md:max-w-md">
                 <Search className="absolute left-3 top-2.5 h-4 w-4 text-slate-400" />
                 <input
                   type="text"
-                  placeholder="Search by caption, description..."
+                  placeholder="Search caption, ref number, contributor..."
                   value={searchTerm}
                   onChange={(e) => setSearchTerm(e.target.value)}
                   className="pl-9 pr-4 py-1.5 w-full bg-slate-50 dark:bg-slate-950 border border-slate-300 dark:border-slate-850 rounded text-xs focus:outline-none focus:border-amber-500"
                 />
               </div>
 
-              {/* Filter Categories matched with Media Gallery */}
               <div className="flex flex-wrap items-center gap-1.5">
                 <span className="font-mono text-slate-400 uppercase text-[10px]">Category:</span>
                 {CATEGORIES.map((cat) => (
                   <button
                     key={cat}
                     onClick={() => setCategoryFilter(cat)}
-                    className={`px-2.5 py-1 rounded text-[10px] font-mono font-bold uppercase transition ${
+                    className={`px-2.5 py-1 rounded text-[10px] font-mono font-bold uppercase transition cursor-pointer whitespace-nowrap ${
                       categoryFilter === cat
                         ? "bg-amber-500 text-slate-950"
                         : "bg-slate-100 dark:bg-slate-850 text-slate-600 dark:text-slate-400 hover:bg-slate-200 dark:hover:bg-slate-800"
@@ -534,9 +1289,26 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
             </div>
 
             <div className="flex flex-col md:flex-row md:items-center justify-between gap-3 border-t border-slate-100 dark:border-slate-850 pt-3">
-              {/* Sort controls */}
               <div className="flex flex-wrap items-center gap-2">
                 <span className="font-mono text-slate-400 uppercase text-[10px]">Sort by:</span>
+                <button
+                  onClick={() => {
+                    if (sortBy === "date") {
+                      setSortOrder(sortOrder === "asc" ? "desc" : "asc");
+                    } else {
+                      setSortBy("date");
+                      setSortOrder("desc");
+                    }
+                  }}
+                  className={`px-2.5 py-1 rounded text-[10px] font-mono font-bold border flex items-center space-x-1 cursor-pointer ${
+                    sortBy === "date"
+                      ? "border-amber-500 text-amber-500 bg-amber-500/5"
+                      : "border-slate-200 dark:border-slate-800 text-slate-500"
+                  }`}
+                >
+                  <span>Newest</span>
+                  <ArrowUpDown className="h-3 w-3" />
+                </button>
                 <button
                   onClick={() => {
                     if (sortBy === "title") {
@@ -546,9 +1318,9 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
                       setSortOrder("asc");
                     }
                   }}
-                  className={`px-2.5 py-1 rounded text-[10px] font-mono font-bold border flex items-center space-x-1 ${
-                    sortBy === "title" 
-                      ? "border-amber-500 text-amber-500 bg-amber-500/5" 
+                  className={`px-2.5 py-1 rounded text-[10px] font-mono font-bold border flex items-center space-x-1 cursor-pointer ${
+                    sortBy === "title"
+                      ? "border-amber-500 text-amber-500 bg-amber-500/5"
                       : "border-slate-200 dark:border-slate-800 text-slate-500"
                   }`}
                 >
@@ -564,9 +1336,9 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
                       setSortOrder("asc");
                     }
                   }}
-                  className={`px-2.5 py-1 rounded text-[10px] font-mono font-bold border flex items-center space-x-1 ${
-                    sortBy === "category" 
-                      ? "border-amber-500 text-amber-500 bg-amber-500/5" 
+                  className={`px-2.5 py-1 rounded text-[10px] font-mono font-bold border flex items-center space-x-1 cursor-pointer ${
+                    sortBy === "category"
+                      ? "border-amber-500 text-amber-500 bg-amber-500/5"
                       : "border-slate-200 dark:border-slate-800 text-slate-500"
                   }`}
                 >
@@ -575,7 +1347,6 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
                 </button>
               </div>
 
-              {/* Selection info and Bulk actions */}
               <div className="flex items-center space-x-3 text-[10px] font-mono text-slate-500">
                 <span>{filteredPhotos.length} photo logs matching</span>
                 {selectedIds.length > 0 && (
@@ -586,7 +1357,7 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
                       className="bg-red-600 hover:bg-red-700 text-white px-2 py-0.5 rounded text-[9px] uppercase font-bold flex items-center space-x-1 cursor-pointer"
                     >
                       <Trash2 className="h-2.5 w-2.5" />
-                      <span>BULK TRASH</span>
+                      <span>BULK REMOVE</span>
                     </button>
                   </div>
                 )}
@@ -594,7 +1365,6 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
             </div>
           </div>
 
-          {/* Bulk Select Selection Indicator Bar */}
           {paginatedPhotos.length > 0 && (
             <div className="bg-slate-100/50 dark:bg-slate-900/40 p-2.5 px-4 rounded-lg flex items-center space-x-3 border border-slate-200 dark:border-slate-800">
               <input
@@ -603,15 +1373,19 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
                 onChange={handleToggleSelectAll}
                 className="rounded border-slate-300 dark:border-slate-700 text-amber-500 focus:ring-amber-500 h-4 w-4 cursor-pointer"
               />
-              <span className="font-mono text-[9px] text-slate-500 uppercase font-semibold">Select All Visible On Page</span>
+              <span className="font-mono text-[9px] text-slate-500 uppercase font-semibold">
+                Select All Visible On Page
+              </span>
             </div>
           )}
 
-          {/* Grid Layout list with image previews */}
           {loading ? (
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
               {[1, 2, 3, 4, 5, 6].map((idx) => (
-                <div key={idx} className="bg-slate-100 dark:bg-slate-900 rounded-xl p-3 border border-slate-200 dark:border-slate-800 space-y-3 animate-pulse">
+                <div
+                  key={idx}
+                  className="bg-slate-100 dark:bg-slate-900 rounded-xl p-3 border border-slate-200 dark:border-slate-800 space-y-3 animate-pulse"
+                >
                   <div className="aspect-video bg-slate-300 dark:bg-slate-800 rounded-lg"></div>
                   <div className="h-4 bg-slate-300 dark:bg-slate-800 rounded w-2/3"></div>
                   <div className="h-3 bg-slate-200 dark:bg-slate-800 rounded w-1/2"></div>
@@ -626,98 +1400,133 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
             <div className="grid grid-cols-1 sm:grid-cols-2 md:grid-cols-3 gap-4">
               {paginatedPhotos.map((photo) => {
                 const isChecked = selectedIds.includes(photo.id);
+                const photoStatus = normalizeStatus(photo.status);
+                const isBusyThis = moderatingId === photo.id;
                 return (
                   <div
                     key={photo.id}
                     className={`bg-white dark:bg-slate-900 rounded-xl border p-3 shadow-sm flex flex-col justify-between group relative overflow-hidden transition-all ${
-                      isChecked ? "border-amber-500 ring-2 ring-amber-500/20" : "border-slate-200 dark:border-slate-800"
+                      isChecked
+                        ? "border-amber-500 ring-2 ring-amber-500/20"
+                        : photoStatus === "Pending"
+                        ? "border-amber-500/50 dark:border-amber-500/40"
+                        : "border-slate-200 dark:border-slate-800"
                     }`}
                   >
-                    <div className="relative aspect-video rounded-lg overflow-hidden bg-slate-100 dark:bg-slate-800 border border-slate-150">
-                      <img
-                        src={photo.imageUrl}
-                        alt={photo.title}
-                        className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
-                        referrerPolicy="no-referrer"
-                      />
-                      
-                      {/* Image Preview Overlay Button */}
-                      <button 
-                        onClick={() => {
-                          setLightboxUrl(photo.imageUrl);
-                          setLightboxTitle(photo.title);
-                        }}
-                        className="absolute inset-0 bg-black/40 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white space-x-1.5 text-[10px] uppercase font-mono tracking-wider cursor-pointer font-bold"
-                      >
-                        <Eye className="h-4 w-4" />
-                        <span>PREVIEW</span>
-                      </button>
-
-                      <div className="absolute top-2 left-2 flex items-center space-x-2">
-                        <input
-                          type="checkbox"
-                          checked={isChecked}
-                          onChange={() => handleToggleSelect(photo.id)}
-                          className="rounded border-slate-300 dark:border-slate-700 text-amber-500 focus:ring-amber-500 h-4 w-4 shadow-sm bg-black/60 cursor-pointer"
+                    <div>
+                      <div className="relative aspect-video rounded-lg overflow-hidden bg-slate-950 border border-slate-800">
+                        <GalleryMediaImage
+                          item={photo}
+                          alt={photo.title}
+                          className="w-full h-full object-cover group-hover:scale-105 transition-transform duration-200"
                         />
-                        <span className="bg-slate-950/70 text-amber-500 font-mono text-[9px] px-1.5 py-0.5 rounded uppercase font-bold backdrop-blur-xs">
-                          {photo.category}
-                        </span>
+
+                        <button
+                          onClick={() => setLightboxPhoto(photo)}
+                          className="absolute inset-0 bg-black/45 opacity-0 group-hover:opacity-100 transition-opacity flex items-center justify-center text-white space-x-1.5 text-[10px] uppercase font-mono tracking-wider cursor-pointer font-bold"
+                        >
+                          <Eye className="h-4 w-4" />
+                          <span>REVIEW / PREVIEW</span>
+                        </button>
+
+                        <div className="absolute top-2 left-2 flex items-center space-x-2">
+                          <input
+                            type="checkbox"
+                            checked={isChecked}
+                            onChange={() => handleToggleSelect(photo.id)}
+                            className="rounded border-slate-300 dark:border-slate-700 text-amber-500 focus:ring-amber-500 h-4 w-4 shadow-sm bg-black/60 cursor-pointer"
+                          />
+                          <span className="bg-slate-950/75 text-amber-400 font-mono text-[9px] px-1.5 py-0.5 rounded uppercase font-bold backdrop-blur-xs">
+                            {photo.category}
+                          </span>
+                        </div>
+
+                        <div className="absolute top-2 right-2 flex items-center space-x-1">
+                          {photoStatus === "Pending" ? (
+                            <span className="bg-amber-500 text-slate-950 font-mono text-[8.5px] px-2 py-0.5 rounded uppercase font-black flex items-center space-x-1 shadow-sm">
+                              <Clock className="h-2.5 w-2.5" />
+                              <span>Pending Review</span>
+                            </span>
+                          ) : photoStatus === "Rejected" ? (
+                            <span className="bg-rose-600/95 text-white font-mono text-[8.5px] px-2 py-0.5 rounded uppercase font-bold flex items-center space-x-1 shadow-sm">
+                              <XCircle className="h-2.5 w-2.5" />
+                              <span>Rejected</span>
+                            </span>
+                          ) : (
+                            <span className="bg-emerald-600/90 text-white font-mono text-[8.5px] px-2 py-0.5 rounded uppercase font-bold flex items-center space-x-1 shadow-sm">
+                              <CheckCircle2 className="h-2.5 w-2.5" />
+                              <span>Published</span>
+                            </span>
+                          )}
+                        </div>
                       </div>
 
-                      {/* Storage Source Badge */}
-                      <div className="absolute top-2 right-2 flex items-center space-x-1">
-                        {photo.imageUrl?.includes("googleusercontent.com") || photo.imageUrl?.includes("drive.google.com") ? (
-                          <span className="bg-emerald-950/85 border border-emerald-500/40 text-emerald-300 font-mono text-[8px] px-1.5 py-0.5 rounded uppercase font-bold flex items-center space-x-1 backdrop-blur-xs" title="Hosted in Google Drive">
-                            <Cloud className="h-2.5 w-2.5" />
-                            <span>Drive</span>
-                          </span>
-                        ) : photo.imageUrl?.startsWith("data:") ? (
-                          <span className="bg-amber-950/85 border border-amber-500/40 text-amber-300 font-mono text-[8px] px-1.5 py-0.5 rounded uppercase font-bold flex items-center space-x-1 backdrop-blur-xs" title="Stored directly in Database (Base64)">
-                            <HardDrive className="h-2.5 w-2.5" />
-                            <span>Base64</span>
-                          </span>
-                        ) : (
-                          <span className="bg-blue-950/85 border border-blue-500/40 text-blue-300 font-mono text-[8px] px-1.5 py-0.5 rounded uppercase font-bold flex items-center space-x-1 backdrop-blur-xs" title="External Web URL">
-                            <ExternalLink className="h-2.5 w-2.5" />
-                            <span>Web</span>
-                          </span>
+                      <div className="pt-2.5 flex justify-between items-start gap-2">
+                        <div className="flex-1 min-w-0">
+                          <h5 className="font-display font-bold text-slate-900 dark:text-white text-[11px] leading-tight line-clamp-1">
+                            {photo.title}
+                          </h5>
+                          <p className="text-[10px] text-slate-400 font-mono line-clamp-1 mt-0.5">
+                            {photo.referenceNumber ? `${photo.referenceNumber} · ` : ""}
+                            {photo.description || "No description"}
+                          </p>
+                          <p className="text-[9.5px] text-amber-600 dark:text-amber-400 font-mono line-clamp-1 mt-0.5">
+                            By {photo.uploaderName || "UGC BNCC Command"}
+                            {photo.contributorEmail ? ` (${photo.contributorEmail})` : ""}
+                          </p>
+                        </div>
+
+                        <div className="flex items-center space-x-0.5 shrink-0">
+                          <button
+                            onClick={() => handleDuplicate(photo)}
+                            className="text-slate-400 hover:text-blue-500 p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            title="Duplicate Asset"
+                          >
+                            <Copy className="h-3 w-3" />
+                          </button>
+                          <button
+                            onClick={() => handleStartEdit(photo)}
+                            className="text-slate-400 hover:text-amber-500 p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            title="Edit details"
+                          >
+                            <Edit className="h-3.5 w-3.5" />
+                          </button>
+                          <button
+                            onClick={() => handleDelete(photo)}
+                            className="text-slate-400 hover:text-red-500 p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
+                            title={photo._source === "submission" ? "Delete submission" : "Move to Recycle Bin"}
+                          >
+                            <Trash2 className="h-3.5 w-3.5" />
+                          </button>
+                        </div>
+                      </div>
+                    </div>
+
+                    {/* Inline Review Action Buttons for Pending or Rejected items */}
+                    {(photoStatus === "Pending" || photoStatus === "Rejected") && (
+                      <div className="mt-3 pt-2.5 border-t border-slate-100 dark:border-slate-800 flex items-center gap-2">
+                        <button
+                          type="button"
+                          disabled={isBusyThis}
+                          onClick={() => handleApprovePhoto(photo)}
+                          className="flex-1 bg-emerald-600 hover:bg-emerald-500 text-white font-mono font-bold text-[9.5px] uppercase tracking-wider py-1.5 px-2.5 rounded-lg flex items-center justify-center space-x-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                        >
+                          {isBusyThis ? <Loader2 className="h-3 w-3 animate-spin" /> : <Check className="h-3 w-3" />}
+                          <span>Approve &amp; Publish</span>
+                        </button>
+                        {photoStatus === "Pending" && (
+                          <button
+                            type="button"
+                            disabled={isBusyThis}
+                            onClick={() => handleRejectPhoto(photo)}
+                            className="bg-rose-500/10 hover:bg-rose-600 text-rose-600 dark:text-rose-400 hover:text-white border border-rose-500/30 font-mono font-bold text-[9.5px] uppercase tracking-wider py-1.5 px-2.5 rounded-lg flex items-center justify-center space-x-1 transition cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                          >
+                            <XCircle className="h-3 w-3" />
+                            <span>Reject</span>
+                          </button>
                         )}
                       </div>
-                    </div>
-
-                    <div className="pt-2.5 flex justify-between items-start gap-2">
-                      <div className="flex-1 min-w-0">
-                        <h5 className="font-display font-bold text-slate-900 dark:text-white text-[11px] leading-tight line-clamp-1">
-                          {photo.title}
-                        </h5>
-                        <p className="text-[10px] text-slate-400 font-mono line-clamp-1">{photo.description || "No description"}</p>
-                      </div>
-
-                      <div className="flex items-center space-x-0.5 shrink-0">
-                        <button
-                          onClick={() => handleDuplicate(photo)}
-                          className="text-slate-400 hover:text-blue-500 p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          title="Duplicate Asset"
-                        >
-                          <Copy className="h-3 w-3" />
-                        </button>
-                        <button
-                          onClick={() => handleStartEdit(photo)}
-                          className="text-slate-400 hover:text-amber-500 p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          title="Edit details"
-                        >
-                          <Edit className="h-3.5 w-3.5" />
-                        </button>
-                        <button
-                          onClick={() => handleDelete(photo.id, photo.title)}
-                          className="text-slate-400 hover:text-red-500 p-1 rounded hover:bg-slate-100 dark:hover:bg-slate-800 cursor-pointer"
-                          title="Move to Recycle Bin"
-                        >
-                          <Trash2 className="h-3.5 w-3.5" />
-                        </button>
-                      </div>
-                    </div>
+                    )}
                   </div>
                 );
               })}
@@ -767,47 +1576,47 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
               )}
             </div>
 
-            {/* Direct File Upload & Drag-Drop Box */}
-            <input 
-              type="file" 
-              accept="image/*" 
-              ref={fileInputRef} 
-              onChange={handleFileInputChange} 
-              className="hidden" 
-            />
+            {editingPhoto?._source !== "submission" && (
+              <>
+                <input
+                  type="file"
+                  accept="image/*"
+                  ref={fileInputRef}
+                  onChange={handleFileInputChange}
+                  className="hidden"
+                />
 
-            <div 
-              onDragOver={handleDragOver}
-              onDragLeave={handleDragLeave}
-              onDrop={handleDrop}
-              onClick={() => fileInputRef.current?.click()}
-              className={`p-4 rounded-lg border-2 border-dashed font-sans text-center transition flex flex-col items-center justify-center space-y-2 cursor-pointer ${
-                isDragActive 
-                  ? "border-amber-500 bg-amber-500/10 text-amber-500" 
-                  : "border-slate-200 dark:border-slate-800 hover:border-amber-500/50 text-slate-400 dark:text-slate-500 bg-slate-50/50 dark:bg-slate-900/50"
-              }`}
-            >
-              <UploadCloud className="h-7 w-7 text-amber-500" />
-              <div>
-                <span className="font-semibold text-slate-700 dark:text-slate-300 block text-[11px]">
-                  Click to browse image or drag & drop file
-                </span>
-                <span className="text-[9.5px] text-slate-400 block mt-0.5">
-                  Direct image upload (PNG, JPG, WEBP) or paste URL below
-                </span>
-              </div>
-              {uploadProgress !== null && (
-                <div className="w-full max-w-xs bg-slate-200 dark:bg-slate-800 rounded-full h-2 mt-2 overflow-hidden">
-                  <div 
-                    className="bg-amber-500 h-2 transition-all duration-300" 
-                    style={{ width: `${uploadProgress}%` }}
-                  />
-                  <span className="text-[9px] font-mono text-amber-500 block mt-1">
-                    Uploading: {uploadProgress}%
-                  </span>
+                <div
+                  onDragOver={handleDragOver}
+                  onDragLeave={handleDragLeave}
+                  onDrop={handleDrop}
+                  onClick={() => fileInputRef.current?.click()}
+                  className={`p-4 rounded-lg border-2 border-dashed font-sans text-center transition flex flex-col items-center justify-center space-y-2 cursor-pointer ${
+                    isDragActive
+                      ? "border-amber-500 bg-amber-500/10 text-amber-500"
+                      : "border-slate-200 dark:border-slate-800 hover:border-amber-500/50 text-slate-400 dark:text-slate-500 bg-slate-50/50 dark:bg-slate-900/50"
+                  }`}
+                >
+                  <UploadCloud className="h-7 w-7 text-amber-500" />
+                  <div>
+                    <span className="font-semibold text-slate-700 dark:text-slate-300 block text-[11px]">
+                      Click to browse image or drag &amp; drop file
+                    </span>
+                    <span className="text-[9.5px] text-slate-400 block mt-0.5">
+                      Uploads original to Google Drive &gt; Public &gt; Gallery
+                    </span>
+                  </div>
+                  {uploadProgress !== null && (
+                    <div className="w-full max-w-xs bg-slate-200 dark:bg-slate-800 rounded-full h-2 mt-2 overflow-hidden">
+                      <div
+                        className="bg-amber-500 h-2 transition-all duration-300"
+                        style={{ width: `${uploadProgress}%` }}
+                      />
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              </>
+            )}
 
             <form onSubmit={handleCreateOrUpdate} className="space-y-4 text-xs">
               <div className="space-y-1">
@@ -822,80 +1631,78 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
                 />
               </div>
 
-              <div className="space-y-1.5">
-                <div className="flex items-center justify-between">
-                  <label className="font-mono text-slate-500 uppercase text-[9px]">Image URL Link / Direct Asset</label>
-                  <div className="flex items-center space-x-2">
-                    {!driveConnected && (
+              {editingPhoto?._source !== "submission" && (
+                <div className="space-y-1.5">
+                  <div className="flex items-center justify-between">
+                    <label className="font-mono text-slate-500 uppercase text-[9px]">Image URL Link / Direct Asset</label>
+                    <div className="flex items-center space-x-2">
+                      {isSuperAdmin && !driveConnected && (
+                        <button
+                          type="button"
+                          onClick={handleConnectDrive}
+                          disabled={connectingDrive}
+                          className="text-[9px] font-mono font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center space-x-1 cursor-pointer"
+                        >
+                          <Cloud className="h-2.5 w-2.5" />
+                          <span>Connect Drive</span>
+                        </button>
+                      )}
                       <button
                         type="button"
-                        onClick={handleConnectDrive}
-                        disabled={connectingDrive}
-                        className="text-[9px] font-mono font-semibold text-amber-600 dark:text-amber-400 hover:underline flex items-center space-x-1 cursor-pointer"
+                        onClick={() => fileInputRef.current?.click()}
+                        className="text-[9px] font-mono font-bold text-amber-500 hover:underline cursor-pointer uppercase flex items-center space-x-1"
                       >
-                        <Cloud className="h-2.5 w-2.5" />
-                        <span>Connect Drive</span>
+                        <UploadCloud className="h-2.5 w-2.5" />
+                        <span>+ Direct Upload</span>
                       </button>
-                    )}
-                    <button
-                      type="button"
-                      onClick={() => fileInputRef.current?.click()}
-                      className="text-[9px] font-mono font-bold text-amber-500 hover:underline cursor-pointer uppercase flex items-center space-x-1"
-                    >
-                      <UploadCloud className="h-2.5 w-2.5" />
-                      <span>+ Direct Upload</span>
-                    </button>
+                    </div>
                   </div>
-                </div>
 
-                {/* Storage Target Info Strip */}
-                <div className="text-[9px] font-mono px-2 py-1 rounded bg-slate-100 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
-                  <span className="text-slate-500">Destination:</span>
-                  {driveConnected ? (
-                    <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center space-x-1">
-                      <Cloud className="h-2.5 w-2.5" />
-                      <span>My Drive &gt; UGC BNCC &gt; Public &gt; Gallery</span>
-                    </span>
-                  ) : (
-                    <span className="text-amber-600 dark:text-amber-400 font-semibold flex items-center space-x-1">
-                      <HardDrive className="h-2.5 w-2.5" />
-                      <span>Local Database (Base64) &bull; Drive Disconnected</span>
-                    </span>
-                  )}
-                </div>
-
-                <input
-                  type="text"
-                  required
-                  placeholder="e.g., https://example.com/photo.jpg or direct uploaded asset"
-                  value={form.imageUrl}
-                  onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
-                  className="bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded py-1.5 px-3 w-full text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500 text-xs"
-                />
-                {form.imageUrl && (
-                  <div className="mt-1.5 relative w-full h-28 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden bg-black/40 flex items-center justify-center">
-                    <img src={form.imageUrl} alt="Thumbnail preview" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
-                    <div className="absolute bottom-1.5 right-1.5 flex items-center space-x-1">
-                      {form.imageUrl.includes("googleusercontent.com") || form.imageUrl.includes("drive.google.com") ? (
-                        <span className="bg-emerald-950/90 border border-emerald-500/40 text-emerald-400 text-[8px] font-mono px-1.5 py-0.5 rounded flex items-center space-x-1 font-semibold">
+                  {isSuperAdmin && (
+                    <div className="text-[9px] font-mono px-2 py-1 rounded bg-slate-100 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 flex items-center justify-between">
+                      <span className="text-slate-500">Destination:</span>
+                      {driveConnected ? (
+                        <span className="text-emerald-600 dark:text-emerald-400 font-semibold flex items-center space-x-1">
                           <Cloud className="h-2.5 w-2.5" />
-                          <span>Google Drive Asset</span>
-                        </span>
-                      ) : form.imageUrl.startsWith("data:") ? (
-                        <span className="bg-amber-950/90 border border-amber-500/40 text-amber-300 text-[8px] font-mono px-1.5 py-0.5 rounded flex items-center space-x-1 font-semibold">
-                          <HardDrive className="h-2.5 w-2.5" />
-                          <span>Stored in Database (Base64)</span>
+                          <span>My Drive &gt; UGC BNCC &gt; Public &gt; Gallery</span>
                         </span>
                       ) : (
-                        <span className="bg-blue-950/90 border border-blue-500/40 text-blue-300 text-[8px] font-mono px-1.5 py-0.5 rounded flex items-center space-x-1 font-semibold">
-                          <ExternalLink className="h-2.5 w-2.5" />
-                          <span>Web Link Asset</span>
+                        <span className="text-amber-600 dark:text-amber-400 font-semibold flex items-center space-x-1">
+                          <HardDrive className="h-2.5 w-2.5" />
+                          <span>Drive Disconnected</span>
                         </span>
                       )}
                     </div>
-                  </div>
-                )}
-              </div>
+                  )}
+
+                  <input
+                    type="text"
+                    required
+                    placeholder="https://lh3.googleusercontent.com/d/..."
+                    value={form.imageUrl}
+                    onChange={(e) => setForm({ ...form, imageUrl: e.target.value })}
+                    className="bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded py-1.5 px-3 w-full text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500 text-xs"
+                  />
+                  {form.imageUrl && (
+                    <div className="mt-1.5 relative w-full h-28 rounded-lg border border-slate-200 dark:border-slate-800 overflow-hidden bg-black/40 flex items-center justify-center">
+                      <img src={form.imageUrl} alt="Thumbnail preview" className="h-full w-full object-cover" referrerPolicy="no-referrer" />
+                      <div className="absolute bottom-1.5 right-1.5 flex items-center space-x-1">
+                        {form.imageUrl.includes("googleusercontent.com") || form.imageUrl.includes("drive.google.com") ? (
+                          <span className="bg-emerald-950/90 border border-emerald-500/40 text-emerald-400 text-[8px] font-mono px-1.5 py-0.5 rounded flex items-center space-x-1 font-semibold">
+                            <Cloud className="h-2.5 w-2.5" />
+                            <span>Google Drive Asset</span>
+                          </span>
+                        ) : (
+                          <span className="bg-blue-950/90 border border-blue-500/40 text-blue-300 text-[8px] font-mono px-1.5 py-0.5 rounded flex items-center space-x-1 font-semibold">
+                            <ExternalLink className="h-2.5 w-2.5" />
+                            <span>Web Link Asset</span>
+                          </span>
+                        )}
+                      </div>
+                    </div>
+                  )}
+                </div>
+              )}
 
               <div className="space-y-1">
                 <label className="font-mono text-slate-500 uppercase text-[9px]">Media Category</label>
@@ -904,55 +1711,69 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
                   onChange={(e) => setForm({ ...form, category: e.target.value })}
                   className="bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded py-1.5 px-2 w-full text-slate-700 dark:text-slate-300 focus:outline-none focus:border-amber-500"
                 >
-                  <option value="Drill">Drill (Silent drill & choreography)</option>
+                  <option value="Drill">Drill (Silent drill &amp; choreography)</option>
                   <option value="Parade">Parade (Ceremonial Parades)</option>
-                  <option value="Camp">Camp (National & Regiment Campouts)</option>
-                  <option value="Social Activity">Social Activity (Blood donation & Social drives)</option>
-                  <option value="Training">Training (Specialized Cadre & Field Workshops)</option>
-                  <option value="National Events">National Events (Independence & Victory Day)</option>
+                  <option value="Camp">Camp (National &amp; Regiment Campouts)</option>
+                  <option value="Social Activity">Social Activity (Blood donation &amp; Social drives)</option>
+                  <option value="Training">Training (Specialized Cadre &amp; Field Workshops)</option>
+                  <option value="National Events">National Events (Independence &amp; Victory Day)</option>
                 </select>
               </div>
 
-              {/* Side by side Event and Camp linkage */}
-              <div className="space-y-3 pt-1">
-                <div className="space-y-1">
-                  <label className="font-mono text-slate-500 uppercase text-[9px] flex items-center space-x-1">
-                    <FolderKanban className="h-3 w-3 text-amber-500" />
-                    <span>Linked Platoon Event (Optional)</span>
-                  </label>
-                  <select
-                    value={form.eventId}
-                    onChange={(e) => setForm({ ...form, eventId: e.target.value })}
-                    className="bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded py-1.5 px-2 w-full text-slate-700 dark:text-slate-300 focus:outline-none focus:border-amber-500"
-                  >
-                    <option value="">-- No linked event (Generic) --</option>
-                    {events.map((ev) => (
-                      <option key={ev.id} value={ev.id}>
-                        {ev.name} ({ev.date})
-                      </option>
-                    ))}
-                  </select>
-                </div>
+              {editingPhoto?._source !== "submission" && (
+                <>
+                  <div className="space-y-3 pt-1">
+                    <div className="space-y-1">
+                      <label className="font-mono text-slate-500 uppercase text-[9px] flex items-center space-x-1">
+                        <FolderKanban className="h-3 w-3 text-amber-500" />
+                        <span>Linked Platoon Event (Optional)</span>
+                      </label>
+                      <select
+                        value={form.eventId}
+                        onChange={(e) => setForm({ ...form, eventId: e.target.value })}
+                        className="bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded py-1.5 px-2 w-full text-slate-700 dark:text-slate-300 focus:outline-none focus:border-amber-500"
+                      >
+                        <option value="">-- No linked event (Generic) --</option>
+                        {events.map((ev) => (
+                          <option key={ev.id} value={ev.id}>
+                            {ev.name} ({ev.date})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
 
-                <div className="space-y-1">
-                  <label className="font-mono text-slate-500 uppercase text-[9px] flex items-center space-x-1">
-                    <Tent className="h-3 w-3 text-emerald-500" />
-                    <span>Linked Camp (Optional)</span>
-                  </label>
-                  <select
-                    value={form.campId}
-                    onChange={(e) => setForm({ ...form, campId: e.target.value })}
-                    className="bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded py-1.5 px-2 w-full text-slate-700 dark:text-slate-300 focus:outline-none focus:border-amber-500"
-                  >
-                    <option value="">-- No linked camp (Generic) --</option>
-                    {camps.map((camp) => (
-                      <option key={camp.id} value={camp.id}>
-                        {camp.name} ({camp.year || camp.startDate || camp.location || "Camp"})
-                      </option>
-                    ))}
-                  </select>
-                </div>
-              </div>
+                    <div className="space-y-1">
+                      <label className="font-mono text-slate-500 uppercase text-[9px] flex items-center space-x-1">
+                        <Tent className="h-3 w-3 text-emerald-500" />
+                        <span>Linked Camp (Optional)</span>
+                      </label>
+                      <select
+                        value={form.campId}
+                        onChange={(e) => setForm({ ...form, campId: e.target.value })}
+                        className="bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded py-1.5 px-2 w-full text-slate-700 dark:text-slate-300 focus:outline-none focus:border-amber-500"
+                      >
+                        <option value="">-- No linked camp (Generic) --</option>
+                        {camps.map((camp) => (
+                          <option key={camp.id} value={camp.id}>
+                            {camp.name} ({camp.year || camp.startDate || camp.location || "Camp"})
+                          </option>
+                        ))}
+                      </select>
+                    </div>
+                  </div>
+
+                  <div className="space-y-1">
+                    <label className="font-mono text-slate-500 uppercase text-[9px]">Uploader Name</label>
+                    <input
+                      type="text"
+                      placeholder="e.g., Cadet Karim / UGC BNCC Command"
+                      value={form.uploaderName}
+                      onChange={(e) => setForm({ ...form, uploaderName: e.target.value })}
+                      className="bg-slate-50 dark:bg-slate-850 border border-slate-200 dark:border-slate-800 rounded py-1.5 px-3 w-full text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
+                    />
+                  </div>
+                </>
+              )}
 
               <div className="space-y-1">
                 <label className="font-mono text-slate-500 uppercase text-[9px]">Brief Description</label>
@@ -967,7 +1788,7 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
               <div className="flex space-x-2">
                 <button
                   type="submit"
-                  className="flex-1 bg-slate-900 dark:bg-amber-500 hover:bg-slate-800 dark:hover:bg-amber-600 text-white dark:text-slate-950 font-mono font-black uppercase py-2 text-[10px] tracking-wider transition-all cursor-pointer rounded"
+                  className="flex-1 bg-amber-500 hover:bg-amber-600 text-slate-950 font-mono font-black uppercase py-2 text-[10px] tracking-wider transition-all cursor-pointer rounded"
                 >
                   {editingPhoto ? "SAVE CHANGES" : "REGISTER PHOTO"}
                 </button>
@@ -988,4 +1809,3 @@ export default function GalleryCMS({ onRefresh }: GalleryCMSProps) {
     </div>
   );
 }
-

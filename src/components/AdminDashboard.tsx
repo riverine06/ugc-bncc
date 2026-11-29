@@ -24,10 +24,11 @@ import {
   FolderKanban,
   ArrowUpRight,
   Inbox,
+  ShieldCheck,
 } from "lucide-react";
-import { User, Member, PlatoonEvent, PlatoonApplication, BNCCRank, MemberStatus } from "../types";
+import { User, UserRole, Member, PlatoonEvent, PlatoonApplication, BNCCRank, MemberStatus } from "../types";
 import { isGoogleDriveConnected, authService, getGoogleAccessToken } from "../services/auth";
-import { uploadFileToStorage } from "../firebase";
+import { uploadFileToStorage, auth } from "../firebase";
 
 // Import primary overview panel directly for instant tab render
 import DashboardOverview from "./admin/DashboardOverview";
@@ -111,14 +112,37 @@ function AdminDashboardContent({
   const [mobileMenuOpen, setMobileMenuOpen] = React.useState(false);
   const [isSubmittingEvent, setIsSubmittingEvent] = React.useState(false);
   const [unreadInboxCount, setUnreadInboxCount] = React.useState<number>(0);
+  const [pendingGalleryCount, setPendingGalleryCount] = React.useState<number>(0);
 
-  // Subscribe in real-time to correspondence unread counter
+  // Subscribe in real-time to correspondence unread counter & pending gallery review counter
   React.useEffect(() => {
-    const unsub = subscribeToCollection<any>("correspondence", (items) => {
+    let pendingLegacy = 0;
+    let pendingGuest = 0;
+    const updateGalleryBadge = () => {
+      setPendingGalleryCount(pendingLegacy + pendingGuest);
+    };
+
+    const unsubInbox = subscribeToCollection<any>("correspondence", (items) => {
       const unread = (items || []).filter((m: any) => m.status === "Unread").length;
       setUnreadInboxCount(unread);
     });
-    return () => unsub();
+    const unsubGallery = subscribeToCollection<any>("gallery", (items) => {
+      pendingLegacy = (items || []).filter(
+        (g: any) => String(g.status || "").toLowerCase() === "pending"
+      ).length;
+      updateGalleryBadge();
+    });
+    const unsubSubmissions = subscribeToCollection<any>("gallery_submissions", (items) => {
+      pendingGuest = (items || []).filter(
+        (g: any) => String(g.status || "").toLowerCase() === "pending"
+      ).length;
+      updateGalleryBadge();
+    });
+    return () => {
+      unsubInbox();
+      unsubGallery();
+      unsubSubmissions();
+    };
   }, []);
 
   // Google Drive Cloud State & Photo Migration
@@ -128,15 +152,18 @@ function AdminDashboardContent({
   const [syncingAllPhotos, setSyncingAllPhotos] = React.useState<boolean>(false);
   const [syncProgressText, setSyncProgressText] = React.useState<string>("");
 
-  // Check token health with Google Drive API
+  // Check Drive connection health via server proxy (uses active server token or in-memory Super Admin token)
   const verifyTokenHealth = async (): Promise<boolean> => {
-    const token = getGoogleAccessToken();
-    if (!token) return false;
     try {
-      const res = await fetch("https://www.googleapis.com/drive/v3/about?fields=user", {
-        headers: { Authorization: `Bearer ${token}` },
-      });
-      return res.ok;
+      const headers: Record<string, string> = {};
+      const token = getGoogleAccessToken();
+      if (token) {
+        headers["Authorization"] = `Bearer ${token}`;
+      }
+      const res = await fetch("/api/drive/status?verify=1", { headers });
+      if (!res.ok) return false;
+      const data = await res.json();
+      return Boolean(data.connected);
     } catch {
       return false;
     }
@@ -189,6 +216,12 @@ function AdminDashboardContent({
     if (token) {
       headers["Authorization"] = `Bearer ${token}`;
     }
+    if (auth.currentUser) {
+      const idToken = await auth.currentUser.getIdToken();
+      if (idToken) {
+        headers["X-Firebase-Auth"] = idToken;
+      }
+    }
 
     const bodyPayload: any = { folder, filename };
     if (photoSource.startsWith("data:")) {
@@ -213,15 +246,14 @@ function AdminDashboardContent({
   };
 
   const handleSyncAllExistingPhotos = async () => {
-    // 1. Verify token validity before running migration
+    // 1. Verify server/session Drive connection before running migration
     setSyncProgressText("Checking Google Drive connection...");
     const isHealthy = await verifyTokenHealth();
-    let currentToken = getGoogleAccessToken();
 
-    if (!isHealthy || !currentToken) {
+    if (!isHealthy) {
       setSyncProgressText("Connecting to Google Drive...");
       try {
-        currentToken = await authService.requestGoogleDriveAuthorization();
+        const currentToken = await authService.requestGoogleDriveAuthorization();
         if (currentToken) {
           setDriveConnected(true);
         } else {
@@ -613,8 +645,11 @@ function AdminDashboardContent({
     });
   };
 
-  // Nav Links List
-  const navLinks: { id: TabType; label: string; icon: any; badge?: number }[] = [
+  const isSuperAdmin = currentUser?.role === UserRole.SUPER_ADMIN || currentUser?.email === "faisal.ab4303@gmail.com";
+  const isModerator = currentUser?.role === UserRole.MODERATOR;
+
+  // Nav Links List - Moderators cannot access settings or audit logs
+  const allNavLinks: { id: TabType; label: string; icon: any; badge?: number; superAdminOnly?: boolean; adminOnly?: boolean }[] = [
     { id: "overview", label: "Dashboard", icon: Compass },
     { id: "members", label: "Members", icon: Users },
     { id: "admissions", label: "Applications", icon: ClipboardList },
@@ -624,19 +659,41 @@ function AdminDashboardContent({
     { id: "camps", label: "Camp Registry", icon: Tent },
     { id: "notices", label: "Announcements", icon: Bell },
     { id: "achievements", label: "Achievements", icon: Award },
-    { id: "gallery", label: "Gallery", icon: ImageIcon },
+    { id: "gallery", label: "Gallery", icon: ImageIcon, badge: pendingGalleryCount > 0 ? pendingGalleryCount : undefined },
     { id: "documents", label: "Documents", icon: FileText },
-    { id: "audit", label: "Audit Logs", icon: History },
-    { id: "settings", label: "Settings", icon: Settings },
+    { id: "audit", label: "Audit Logs", icon: History, adminOnly: true },
+    { id: "settings", label: "Settings", icon: Settings, adminOnly: true },
     { id: "trash", label: "Recycle Bin", icon: Trash2 },
   ];
 
+  const navLinks = allNavLinks.filter((link) => {
+    // Moderators can access all modules EXCEPT settings and audit logs
+    if (isModerator && (link.id === "settings" || link.id === "audit")) {
+      return false;
+    }
+    return true;
+  });
+
   const renderActivePanel = () => {
+    // Guard against direct activeTab injection if moderator attempts settings/audit
+    if (isModerator && (activeTab === "settings" || activeTab === "audit")) {
+      return (
+        <div className="bg-red-50 dark:bg-red-950/20 border border-red-200 dark:border-red-900/40 p-8 rounded-xl text-center font-mono space-y-2 mt-4">
+          <ShieldAlert className="h-8 w-8 text-red-500 mx-auto" />
+          <h4 className="text-red-700 dark:text-red-400 font-bold text-sm uppercase">RESTRICTED COMMAND CLEARANCE</h4>
+          <p className="text-xs text-slate-600 dark:text-slate-400">
+            Moderator clearance permits management of operational dossiers, events, rosters, and admissions.
+            System Settings and Security Audit Trail are restricted to Administrators and Super Administrators.
+          </p>
+        </div>
+      );
+    }
+
     switch (activeTab) {
       case "overview":
         return <DashboardOverview stats={stats} onNavigate={(tab) => setActiveTab(tab)} />;
       case "members":
-        return <MembersManager members={members} onRefresh={onRefresh} onDeleteMember={handleDeleteMember} />;
+        return <MembersManager members={members} onRefresh={onRefresh} onDeleteMember={handleDeleteMember} currentUser={currentUser} />;
       case "admissions":
         return <AdmissionsInbox applications={applications} onRefresh={onRefresh} />;
       case "inbox":
@@ -665,13 +722,13 @@ function AdminDashboardContent({
       case "achievements":
         return <AchievementsCMS members={members} onRefresh={onRefresh} />;
       case "gallery":
-        return <GalleryCMS onRefresh={onRefresh} />;
+        return <GalleryCMS onRefresh={onRefresh} currentUser={currentUser} />;
       case "documents":
         return <DocumentVaultCMS onRefresh={onRefresh} />;
       case "audit":
-        return <AuditLogsTrail />;
+        return <AuditLogsTrail currentUser={currentUser} members={members} onRefresh={onRefresh} />;
       case "settings":
-        return <CmsSettingsPanel onRefresh={onRefresh} currentUser={currentUser} />;
+        return <CmsSettingsPanel onRefresh={onRefresh} currentUser={currentUser} members={members} />;
       case "trash":
         return <RecycleBinCMS onRefresh={onRefresh} />;
       default:
@@ -695,15 +752,39 @@ function AdminDashboardContent({
       <aside className="hidden md:flex w-64 shrink-0 bg-[#081e13] border-r border-[#0d2a1d] flex-col justify-between text-[#a3b899] font-sans h-full">
         <div className="flex flex-col h-full overflow-hidden">
           {/* Logo Header */}
-          <div className="h-16 px-6 border-b border-[#0d2a1d] flex items-center justify-between shrink-0">
+          <div className="h-16 px-5 border-b border-[#0d2a1d] flex items-center justify-between shrink-0">
             <span className="font-display font-black text-amber-500 uppercase tracking-wider flex items-center space-x-2 text-xs">
-              <ShieldAlert className="h-4.5 w-4.5 text-amber-500" />
+              <ShieldAlert className="h-4.5 w-4.5 text-amber-500 shrink-0" />
               <span>BNCC COMMAND</span>
+            </span>
+            <span className={`text-[9px] font-mono font-black uppercase px-2 py-0.5 rounded-full border shrink-0 ${
+              isSuperAdmin
+                ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
+                : isModerator
+                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                : "bg-blue-500/15 text-blue-300 border-blue-500/40"
+            }`}>
+              {isSuperAdmin ? "SUPER ADMIN" : isModerator ? "MODERATOR" : currentUser?.role || "ADMIN"}
             </span>
           </div>
 
+          {/* User Role Card banner inside sidebar */}
+          <div className="mx-3 mt-3 p-2.5 rounded-lg bg-[#06170e] border border-[#0d2a1d] flex items-center space-x-2">
+            <div className={`p-1.5 rounded-md ${
+              isSuperAdmin ? "bg-amber-500/20 text-amber-400" : isModerator ? "bg-emerald-500/20 text-emerald-400" : "bg-blue-500/20 text-blue-400"
+            }`}>
+              {isSuperAdmin ? <ShieldAlert className="h-4 w-4" /> : <ShieldCheck className="h-4 w-4" />}
+            </div>
+            <div className="min-w-0 flex-1">
+              <div className="text-[9px] font-mono uppercase text-slate-400 font-bold leading-tight">Clearance Tier</div>
+              <div className="text-[11px] font-display font-black text-white uppercase tracking-wider truncate">
+                {isSuperAdmin ? "Super Administrator" : isModerator ? "Staff Moderator" : currentUser?.role || "Administrator"}
+              </div>
+            </div>
+          </div>
+
           {/* Navigation links */}
-          <nav className="flex-1 py-4 overflow-y-auto space-y-0.5 px-3">
+          <nav className="flex-1 py-3 overflow-y-auto space-y-0.5 px-3">
             {navLinks.map((link) => {
               const LinkIcon = link.icon;
               const isActive = activeTab === link.id;
@@ -738,12 +819,18 @@ function AdminDashboardContent({
             <div className="h-8 w-8 rounded-full bg-amber-500/10 border border-amber-500/20 flex items-center justify-center text-amber-400 font-bold font-mono text-xs uppercase shrink-0">
               {currentUser?.email ? currentUser.email.charAt(0) : "A"}
             </div>
-            <div className="overflow-hidden">
-              <span className="block text-[10px] text-white font-bold truncate">
+            <div className="overflow-hidden min-w-0">
+              <span className="block text-[11px] text-white font-bold truncate">
                 {currentUser?.email || "Admin User"}
               </span>
-              <span className="block text-[9px] text-[#718868] font-mono uppercase tracking-widest font-black">
-                {currentUser?.role || "SYSTEM_ADMIN"}
+              <span className={`inline-block text-[8.5px] font-mono uppercase tracking-wider font-extrabold px-1.5 py-0.2 rounded mt-0.5 ${
+                isSuperAdmin
+                  ? "bg-amber-500/20 text-amber-300"
+                  : isModerator
+                  ? "bg-emerald-500/20 text-emerald-300"
+                  : "bg-blue-500/20 text-blue-300"
+              }`}>
+                {isSuperAdmin ? "SUPER ADMIN" : isModerator ? "MODERATOR" : currentUser?.role || "ADMIN"}
               </span>
             </div>
           </div>
@@ -760,21 +847,50 @@ function AdminDashboardContent({
       {/* 2. MOBILE HEADER & MOBILE MENU */}
       <div className="md:hidden flex flex-col w-full h-full">
         <header className="relative z-50 h-16 bg-[#081e13] border-b border-[#0d2a1d] px-4 flex items-center justify-between text-[#a3b899] shrink-0">
-          <span className="font-display font-black text-amber-500 uppercase tracking-wider flex items-center space-x-2 text-xs">
-            <ShieldAlert className="h-4.5 w-4.5 text-amber-500" />
-            <span>BNCC COMMAND</span>
-          </span>
+          <div className="flex items-center space-x-2 min-w-0">
+            <span className="font-display font-black text-amber-500 uppercase tracking-wider flex items-center space-x-1.5 text-xs shrink-0">
+              <ShieldAlert className="h-4.5 w-4.5 text-amber-500" />
+              <span>BNCC COMMAND</span>
+            </span>
+            <span className={`text-[8.5px] font-mono font-black uppercase px-2 py-0.5 rounded-full border shrink-0 ${
+              isSuperAdmin
+                ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
+                : isModerator
+                ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                : "bg-blue-500/15 text-blue-300 border-blue-500/40"
+            }`}>
+              {isSuperAdmin ? "SUPER ADMIN" : isModerator ? "MODERATOR" : currentUser?.role || "ADMIN"}
+            </span>
+          </div>
           <button
             onClick={() => setMobileMenuOpen(!mobileMenuOpen)}
-            className="p-1 text-white bg-transparent border-0 outline-none z-50 relative"
+            className="p-1.5 text-white bg-slate-900/60 border border-slate-700/60 rounded-lg outline-none z-50 relative shrink-0"
+            aria-label="Toggle navigation menu"
           >
-            {mobileMenuOpen ? <X className="h-6 w-6" /> : <Menu className="h-6 w-6" />}
+            {mobileMenuOpen ? <X className="h-5 w-5 text-amber-400" /> : <Menu className="h-5 w-5" />}
           </button>
         </header>
 
         {mobileMenuOpen && (
           <div className="fixed inset-0 z-40 bg-[#081e13] pt-16 flex flex-col justify-between">
-            <nav className="flex-1 overflow-y-auto py-6 px-4 space-y-1">
+            {/* Mobile Drawer Top Role Banner */}
+            <div className="px-4 pt-3 pb-1">
+              <div className="p-2.5 rounded-lg bg-[#06170e] border border-[#0d2a1d] flex items-center space-x-2">
+                <div className={`p-1.5 rounded-md ${
+                  isSuperAdmin ? "bg-amber-500/20 text-amber-400" : isModerator ? "bg-emerald-500/20 text-emerald-400" : "bg-blue-500/20 text-blue-400"
+                }`}>
+                  {isSuperAdmin ? <ShieldAlert className="h-4 w-4" /> : <ShieldCheck className="h-4 w-4" />}
+                </div>
+                <div className="min-w-0 flex-1">
+                  <div className="text-[9px] font-mono uppercase text-slate-400 font-bold leading-tight">Current Clearance</div>
+                  <div className="text-[11px] font-display font-black text-white uppercase tracking-wider truncate">
+                    {isSuperAdmin ? "Super Administrator" : isModerator ? "Staff Moderator" : currentUser?.role || "Administrator"}
+                  </div>
+                </div>
+              </div>
+            </div>
+
+            <nav className="flex-1 overflow-y-auto py-3 px-4 space-y-1">
               {navLinks.map((link) => {
                 const LinkIcon = link.icon;
                 const isActive = activeTab === link.id;
@@ -805,8 +921,21 @@ function AdminDashboardContent({
               })}
             </nav>
             <div className="p-4 border-t border-[#0d2a1d] bg-[#06170e] flex items-center justify-between">
-              <span className="text-[10px] text-white font-bold truncate">{currentUser?.email}</span>
-              <button onClick={onLogout} className="text-red-400 font-bold text-xs flex items-center space-x-1.5 font-mono">
+              <div className="overflow-hidden min-w-0 pr-2">
+                <div className="flex items-center space-x-1.5">
+                  <span className={`text-[9px] font-mono font-black uppercase px-2 py-0.5 rounded-full border shrink-0 ${
+                    isSuperAdmin
+                      ? "bg-amber-500/15 text-amber-300 border-amber-500/40"
+                      : isModerator
+                      ? "bg-emerald-500/15 text-emerald-300 border-emerald-500/40"
+                      : "bg-blue-500/15 text-blue-300 border-blue-500/40"
+                  }`}>
+                    {isSuperAdmin ? "SUPER ADMIN" : isModerator ? "MODERATOR" : currentUser?.role || "ADMIN"}
+                  </span>
+                </div>
+                <span className="text-[10px] text-white font-bold truncate block mt-0.5">{currentUser?.email}</span>
+              </div>
+              <button onClick={onLogout} className="text-red-400 hover:text-red-300 font-bold text-xs flex items-center space-x-1.5 font-mono shrink-0 cursor-pointer">
                 <LogOut className="h-4 w-4" />
                 <span>LOGOUT</span>
               </button>
@@ -822,18 +951,20 @@ function AdminDashboardContent({
                 {getActiveTabTitle()}
               </h2>
               <div className="flex items-center space-x-2 shrink-0">
-                <button
-                  onClick={() => setShowDriveModal(true)}
-                  className={`px-2.5 py-1.5 rounded text-[9px] font-bold font-mono uppercase tracking-wider flex items-center space-x-1 border transition-all cursor-pointer ${
-                    driveConnected
-                      ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20"
-                      : "bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20"
-                  }`}
-                  title="Google Drive Cloud Photos & Sync"
-                >
-                  <Cloud className="h-3 w-3" />
-                  <span>{driveConnected ? "DRIVE" : "CONNECT DRIVE"}</span>
-                </button>
+                {isSuperAdmin && (
+                  <button
+                    onClick={() => setShowDriveModal(true)}
+                    className={`px-2.5 py-1.5 rounded text-[9px] font-bold font-mono uppercase tracking-wider flex items-center space-x-1 border transition-all cursor-pointer ${
+                      driveConnected
+                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20"
+                        : "bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20"
+                    }`}
+                    title="Google Drive Cloud Photos & Sync (Super Admin exclusive)"
+                  >
+                    <Cloud className="h-3 w-3" />
+                    <span>{driveConnected ? "DRIVE" : "CONNECT DRIVE"}</span>
+                  </button>
+                )}
                 <button
                   onClick={onViewPublicSite}
                   className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 px-2.5 py-1.5 rounded text-[9px] font-bold font-mono uppercase tracking-wider flex items-center space-x-1 transition-all cursor-pointer"
@@ -860,18 +991,20 @@ function AdminDashboardContent({
             {getActiveTabTitle()}
           </h2>
           <div className="flex items-center space-x-3">
-            <button
-              onClick={() => setShowDriveModal(true)}
-              className={`px-3.5 py-2 rounded-lg text-[10px] font-bold font-mono uppercase tracking-wider flex items-center space-x-2 border transition-all cursor-pointer shadow-xs ${
-                driveConnected
-                  ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
-                  : "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
-              }`}
-              title="Manage Google Drive Cloud Storage and Photo Synchronization"
-            >
-              <Cloud className="h-3.5 w-3.5" />
-              <span>{driveConnected ? "DRIVE CLOUD ACTIVE" : "CONNECT GOOGLE DRIVE"}</span>
-            </button>
+            {isSuperAdmin && (
+              <button
+                onClick={() => setShowDriveModal(true)}
+                className={`px-3.5 py-2 rounded-lg text-[10px] font-bold font-mono uppercase tracking-wider flex items-center space-x-2 border transition-all cursor-pointer shadow-xs ${
+                  driveConnected
+                    ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-300 hover:bg-emerald-500/20"
+                    : "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-300 hover:bg-amber-500/20"
+                }`}
+                title="Manage Google Drive Cloud Storage and Photo Synchronization (Super Admin exclusive)"
+              >
+                <Cloud className="h-3.5 w-3.5" />
+                <span>{driveConnected ? "DRIVE CLOUD ACTIVE" : "CONNECT GOOGLE DRIVE"}</span>
+              </button>
+            )}
             <button
               onClick={onViewPublicSite}
               className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 px-4 py-2 rounded-lg text-[10px] font-bold font-mono uppercase tracking-wider flex items-center space-x-1.5 transition-all cursor-pointer"
@@ -890,8 +1023,8 @@ function AdminDashboardContent({
         </div>
       </div>
 
-      {/* 4. GOOGLE DRIVE CLOUD STORAGE & PHOTO MIGRATION MODAL */}
-      {showDriveModal && (
+      {/* 4. GOOGLE DRIVE CLOUD STORAGE & PHOTO MIGRATION MODAL (SUPER ADMIN ONLY) */}
+      {isSuperAdmin && showDriveModal && (
         <div className="fixed inset-0 z-50 flex items-center justify-center p-4 bg-slate-950/70 backdrop-blur-xs">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl shadow-2xl max-w-xl w-full p-6 space-y-5 text-slate-800 dark:text-slate-100 animate-in fade-in zoom-in-95 duration-150">
             {/* Modal Header */}
@@ -918,21 +1051,21 @@ function AdminDashboardContent({
             </div>
 
             {/* Connection Status Card */}
-            <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex items-center justify-between gap-4">
-              <div className="flex items-center space-x-3 min-w-0">
-                <HardDrive className="h-5 w-5 text-amber-500 shrink-0" />
-                <div className="min-w-0">
-                  <div className="flex items-center space-x-2">
+            <div className="p-4 rounded-lg bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 flex flex-col sm:flex-row sm:items-center justify-between gap-3 sm:gap-4">
+              <div className="flex items-start sm:items-center space-x-3 min-w-0 flex-1">
+                <HardDrive className="h-5 w-5 text-amber-500 shrink-0 mt-0.5 sm:mt-0" />
+                <div className="min-w-0 flex-1">
+                  <div className="flex flex-wrap items-center gap-1.5 sm:gap-2">
                     <span className="font-mono text-xs font-bold text-slate-900 dark:text-slate-100">
                       Target Repository:
                     </span>
                     {driveConnected ? (
-                      <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20">
+                      <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-emerald-500/10 text-emerald-600 dark:text-emerald-400 border border-emerald-500/20 shrink-0">
                         <CheckCircle2 className="h-3 w-3" />
                         <span>Connected</span>
                       </span>
                     ) : (
-                      <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20">
+                      <span className="inline-flex items-center space-x-1 px-2 py-0.5 rounded text-[10px] font-mono font-bold bg-amber-500/10 text-amber-600 dark:text-amber-400 border border-amber-500/20 shrink-0">
                         <span>Authorization Required</span>
                       </span>
                     )}
@@ -947,7 +1080,7 @@ function AdminDashboardContent({
                 type="button"
                 onClick={handleConnectDrive}
                 disabled={connectingDrive}
-                className="shrink-0 px-3 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-mono font-bold text-xs uppercase tracking-wider rounded-lg transition-all cursor-pointer flex items-center space-x-1.5 disabled:opacity-50"
+                className="w-full sm:w-auto justify-center shrink-0 px-3 py-2 bg-amber-500 hover:bg-amber-600 text-slate-950 font-mono font-bold text-xs uppercase tracking-wider rounded-lg transition-all cursor-pointer flex items-center space-x-1.5 disabled:opacity-50"
               >
                 {connectingDrive ? (
                   <>
@@ -971,9 +1104,10 @@ function AdminDashboardContent({
               </div>
               <div className="pl-2 space-y-0.5 text-[10px] text-slate-500 dark:text-slate-400">
                 <div>📁 <span className="font-bold text-slate-700 dark:text-slate-300">My Drive / UGC BNCC / Public / Profiles:</span> Cadet, Recruit &amp; Alumni portraits</div>
-                <div>📁 <span className="font-bold text-slate-700 dark:text-slate-300">My Drive / UGC BNCC / Public / Gallery:</span> Life in Platoon &amp; Ceremony images</div>
+                <div>📁 <span className="font-bold text-slate-700 dark:text-slate-300">My Drive / UGC BNCC / Public / Gallery:</span> Approved platoon &amp; community images</div>
                 <div>📁 <span className="font-bold text-slate-700 dark:text-slate-300">My Drive / UGC BNCC / Public / Camps:</span> Camp &amp; Training photography</div>
                 <div>📁 <span className="font-bold text-slate-700 dark:text-slate-300">My Drive / UGC BNCC / Public / Events:</span> Tactical Operations &amp; notices</div>
+                <div>📁 <span className="font-bold text-slate-700 dark:text-slate-300">My Drive / UGC BNCC / Community Submissions / Pending Review:</span> Private guest contributions awaiting admin review</div>
                 <div>📁 <span className="font-bold text-slate-700 dark:text-slate-300">My Drive / UGC BNCC / Private / Cadet Records:</span> Identity cards &amp; service records</div>
               </div>
             </div>

@@ -1,5 +1,5 @@
 import { auth } from "../firebase";
-import { getGoogleAccessToken, authService } from "./auth";
+import { getGoogleAccessToken, authService, AUTHORIZED_ADMIN_EMAILS, setGoogleAccessToken } from "./auth";
 import { sanitizeFilename, sanitizeStorageFolder } from "../utils/fileValidation";
 
 export interface DriveFileMetadata {
@@ -18,6 +18,24 @@ export interface DriveFileMetadata {
   uploadedBy: string;
   createdAt: string;
   updatedAt: string;
+}
+
+async function buildDriveRequestHeaders(
+  driveToken: string | null,
+  extraHeaders: Record<string, string> = {}
+): Promise<Record<string, string>> {
+  const headers: Record<string, string> = { ...extraHeaders };
+  if (driveToken) {
+    headers["Authorization"] = `Bearer ${driveToken}`;
+  }
+  try {
+    if (auth.currentUser) {
+      headers["X-Firebase-Auth"] = await auth.currentUser.getIdToken();
+    }
+  } catch {
+    // ignore if unauthenticated visitor
+  }
+  return headers;
 }
 
 /**
@@ -126,10 +144,7 @@ export async function uploadFileWithMetadata(
   };
 
   const executeUpload = async (token: string | null) => {
-    const headers: Record<string, string> = {};
-    if (token) {
-      headers["Authorization"] = `Bearer ${token}`;
-    }
+    const headers = await buildDriveRequestHeaders(token);
     return fetch("/api/drive/upload", {
       method: "POST",
       headers,
@@ -140,15 +155,23 @@ export async function uploadFileWithMetadata(
   if (onProgress) onProgress(35);
   let res = await executeUpload(accessToken);
 
-  // If 401 and user is logged in, prompt for Google Drive OAuth token once and retry
-  if (res.status === 401 && currentUser) {
-    try {
-      accessToken = await authService.requestGoogleDriveAuthorization();
-      if (accessToken) {
-        res = await executeUpload(accessToken);
+  // If 401 and user is logged in as Super Admin, prompt for Google Drive OAuth token once and retry.
+  // Non-Super-Admin users and visitors fall back to compressed Data URL without OAuth popups.
+  if (res.status === 401) {
+    setGoogleAccessToken(null);
+    const isSuperAdminUser = Boolean(
+      currentUser?.email &&
+      AUTHORIZED_ADMIN_EMAILS.includes(currentUser.email.toLowerCase().trim())
+    );
+    if (isSuperAdminUser) {
+      try {
+        accessToken = await authService.requestGoogleDriveAuthorization();
+        if (accessToken) {
+          res = await executeUpload(accessToken);
+        }
+      } catch (reauthErr) {
+        console.warn("[storageService] Google Drive re-authorization cancelled or failed:", reauthErr);
       }
-    } catch (reauthErr) {
-      console.warn("[storageService] Google Drive re-authorization cancelled or failed:", reauthErr);
     }
   }
 
@@ -238,10 +261,7 @@ export async function uploadPhotoSource(
 
   // Pass JSON payload with dataUrl or imageUrl directly to /api/drive/upload
   let accessToken = getGoogleAccessToken();
-  const headers: Record<string, string> = { "Content-Type": "application/json" };
-  if (accessToken) {
-    headers["Authorization"] = `Bearer ${accessToken}`;
-  }
+  const headers = await buildDriveRequestHeaders(accessToken, { "Content-Type": "application/json" });
 
   const body: any = {
     folder: safeFolder,
@@ -280,27 +300,29 @@ export async function deleteFile(urlOrFileId: string): Promise<void> {
   }
 
   let accessToken = getGoogleAccessToken();
-  const headers: Record<string, string> = {};
-  if (accessToken) {
-    headers["Authorization"] = `Bearer ${accessToken}`;
-  }
+  const headers = await buildDriveRequestHeaders(accessToken);
 
   let res = await fetch(`/api/drive/files/${encodeURIComponent(driveFileId)}`, {
     method: "DELETE",
     headers,
   });
 
-  if (res.status === 401 && auth.currentUser) {
-    try {
-      accessToken = await authService.requestGoogleDriveAuthorization();
-      if (accessToken) {
-        res = await fetch(`/api/drive/files/${encodeURIComponent(driveFileId)}`, {
-          method: "DELETE",
-          headers: { Authorization: `Bearer ${accessToken}` },
-        });
+  if (res.status === 401) {
+    setGoogleAccessToken(null);
+    const currentEmail = auth.currentUser?.email?.toLowerCase().trim() || "";
+    if (AUTHORIZED_ADMIN_EMAILS.includes(currentEmail)) {
+      try {
+        accessToken = await authService.requestGoogleDriveAuthorization();
+        if (accessToken) {
+          const retryHeaders = await buildDriveRequestHeaders(accessToken);
+          res = await fetch(`/api/drive/files/${encodeURIComponent(driveFileId)}`, {
+            method: "DELETE",
+            headers: retryHeaders,
+          });
+        }
+      } catch (e) {
+        console.warn("[storageService] Re-auth during delete failed:", e);
       }
-    } catch (e) {
-      console.warn("[storageService] Re-auth during delete failed:", e);
     }
   }
 
@@ -338,10 +360,7 @@ export async function getFileMetadata(urlOrFileId: string): Promise<any | null> 
   if (!driveFileId) return null;
 
   const accessToken = getGoogleAccessToken();
-  const headers: Record<string, string> = {};
-  if (accessToken) {
-    headers["Authorization"] = `Bearer ${accessToken}`;
-  }
+  const headers = await buildDriveRequestHeaders(accessToken);
 
   const res = await fetch(`/api/drive/files/${encodeURIComponent(driveFileId)}/metadata`, {
     headers,
@@ -355,10 +374,7 @@ export async function getFileMetadata(urlOrFileId: string): Promise<any | null> 
  */
 export async function listFiles(category: string = "gallery"): Promise<any[]> {
   const accessToken = getGoogleAccessToken();
-  const headers: Record<string, string> = {};
-  if (accessToken) {
-    headers["Authorization"] = `Bearer ${accessToken}`;
-  }
+  const headers = await buildDriveRequestHeaders(accessToken);
 
   const res = await fetch(`/api/drive/list?category=${encodeURIComponent(category)}`, {
     headers,

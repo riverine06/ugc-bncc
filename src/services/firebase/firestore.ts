@@ -12,7 +12,8 @@ import {
   limit,
   onSnapshot
 } from "firebase/firestore";
-import { db, handleFirestoreError, OperationType } from "../../firebase";
+import { onAuthStateChanged } from "firebase/auth";
+import { auth, db, handleFirestoreError, OperationType } from "../../firebase";
 
 /**
  * Detects if a Firestore error is related to project quota exhaustion or rate limits
@@ -141,9 +142,12 @@ export async function createDocument(collectionName: string, data: any, id?: str
   const path = `${collectionName}/${docId}`;
   const finalData = { ...data, id: docId };
 
-  // Always update local cache & broadcast immediately for zero-latency UI
-  updateLocalCacheItem(collectionName, docId, finalData);
+  // Keep snapshot of previous data so we can roll back if Firestore rejects the write
   const activeSub = sharedSubscriptions.get(collectionName);
+  const prevLastData = activeSub?.lastData ? [...activeSub.lastData] : null;
+
+  // Optimistic local cache & broadcast for fast UI
+  updateLocalCacheItem(collectionName, docId, finalData);
   if (activeSub && activeSub.lastData) {
     const updated = [finalData, ...activeSub.lastData.filter((d) => d.id !== docId)];
     activeSub.lastData = updated;
@@ -165,6 +169,14 @@ export async function createDocument(collectionName: string, data: any, id?: str
     if (collectionName === "correspondence") {
       console.warn(`[FirestoreService] Correspondence ${path} saved to local cache.`);
       return docId;
+    }
+    // Roll back optimistic local cache & UI listeners on failure
+    removeLocalCacheItem(collectionName, docId);
+    if (activeSub && prevLastData) {
+      activeSub.lastData = prevLastData;
+      activeSub.listeners.forEach((l) => {
+        try { l(prevLastData); } catch {}
+      });
     }
     handleFirestoreError(error, OperationType.CREATE, path);
     throw error;
@@ -301,7 +313,25 @@ export async function getSingleDocument(collectionName: string, id: string): Pro
  */
 export async function setSingleDocument(collectionName: string, id: string, data: any): Promise<void> {
   const path = `${collectionName}/${id}`;
+  const activeSub = sharedSubscriptions.get(collectionName);
+  const prevLastData = activeSub?.lastData ? [...activeSub.lastData] : null;
+  const prevCache = getFromLocalCache<any>(collectionName);
+
   updateLocalCacheItem(collectionName, id, data);
+
+  if (activeSub && activeSub.lastData) {
+    const idx = activeSub.lastData.findIndex((d) => d.id === id);
+    const updated =
+      idx >= 0
+        ? activeSub.lastData.map((d) => (d.id === id ? { ...d, ...data, id } : d))
+        : [{ ...data, id }, ...activeSub.lastData];
+    activeSub.lastData = updated;
+    activeSub.listeners.forEach((l) => {
+      try {
+        l(updated);
+      } catch {}
+    });
+  }
 
   try {
     await runWithRetry(async () => {
@@ -311,6 +341,17 @@ export async function setSingleDocument(collectionName: string, id: string, data
     if (isQuotaOrRateLimitError(error) || collectionName === "correspondence") {
       console.warn(`[FirestoreService] Set ${path} in local cache.`);
       return;
+    }
+    if (prevCache) {
+      saveToLocalCache(collectionName, prevCache);
+    }
+    if (activeSub && prevLastData) {
+      activeSub.lastData = prevLastData;
+      activeSub.listeners.forEach((l) => {
+        try {
+          l(prevLastData);
+        } catch {}
+      });
     }
     handleFirestoreError(error, OperationType.WRITE, path);
     throw error;
@@ -325,6 +366,25 @@ interface SharedSubscriptionEntry {
 }
 
 const sharedSubscriptions = new Map<string, SharedSubscriptionEntry>();
+
+let lastTrackedUid: string | null | undefined = undefined;
+if (auth) {
+  onAuthStateChanged(auth, (user) => {
+    const nextUid = user?.uid ?? null;
+    if (lastTrackedUid !== undefined && lastTrackedUid !== nextUid) {
+      for (const [col, entry] of sharedSubscriptions.entries()) {
+        if (entry.cleanupTimer) clearTimeout(entry.cleanupTimer);
+        try {
+          entry.unsubscribe();
+        } catch {
+          // ignore
+        }
+        sharedSubscriptions.delete(col);
+      }
+    }
+    lastTrackedUid = nextUid;
+  });
+}
 
 /**
  * Real-time collection subscription listener with listener reuse,
@@ -393,9 +453,39 @@ export function subscribeToCollection<T>(collectionName: string, callback: (item
           const isQuota = isQuotaOrRateLimitError(error);
 
           if (isPermissionErr) {
+            if (collectionName === "gallery") {
+              try {
+                const approvedQuery = query(colRef, where("status", "in", ["Approved", "approved"]));
+                newEntry.unsubscribe = onSnapshot(
+                  approvedQuery,
+                  (approvedSnap) => {
+                    const approvedItems: T[] = approvedSnap.docs.map((d) => ({
+                      ...d.data(),
+                      id: d.id,
+                    } as any));
+                    newEntry.lastData = approvedItems;
+                    saveToLocalCache(collectionName, approvedItems);
+                    newEntry.listeners.forEach((listener) => {
+                      try { listener(approvedItems); } catch {}
+                    });
+                  },
+                  () => {
+                    const fallbackData = newEntry.lastData || getFromLocalCache<T>(collectionName) || [];
+                    newEntry.listeners.forEach((listener) => {
+                      try { listener(fallbackData); } catch {}
+                    });
+                  }
+                );
+                return;
+              } catch {
+                // fall through to cached fallback
+              }
+            }
             console.warn(
               `[FirestoreService] Restricted collection subscription on '${collectionName}' (insufficient permissions or auth initializing). Using cached fallback.`
             );
+            // Evict dead terminated listener so subsequent mounts re-subscribe once auth/rules settle
+            sharedSubscriptions.delete(collectionName);
             const fallbackData = newEntry.lastData || getFromLocalCache<T>(collectionName) || [];
             newEntry.listeners.forEach((listener) => {
               try { listener(fallbackData); } catch {}

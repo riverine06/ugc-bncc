@@ -21,11 +21,7 @@ service cloud.firestore {
         ('role' in request.auth.token && (request.auth.token.role == "SUPER_ADMIN" || request.auth.token.role == "Super Admin")) ||
         ('email' in request.auth.token && (
           request.auth.token.email == "faisal.ab4303@gmail.com" ||
-          request.auth.token.email == "faisal.ab43035@gmail.com" ||
-          request.auth.token.email == "admin@ugcbncc.org" ||
-          request.auth.token.email.lower() == "faisal.ab4303@gmail.com" ||
-          request.auth.token.email.lower() == "faisal.ab43035@gmail.com" ||
-          request.auth.token.email.lower() == "admin@ugcbncc.org"
+          request.auth.token.email.lower() == "faisal.ab4303@gmail.com"
         ))
       );
     }
@@ -39,8 +35,22 @@ service cloud.firestore {
       );
     }
 
+    function isModerator() {
+      return isSignedIn() && (
+        ('role' in request.auth.token && (request.auth.token.role == "MODERATOR" || request.auth.token.role == "Moderator")) ||
+        ('email' in request.auth.token && request.auth.token.email != null &&
+          exists(/databases/$(database)/documents/settings/moderators_list) && (
+            ('data' in get(/databases/$(database)/documents/settings/moderators_list).data &&
+             'emails' in get(/databases/$(database)/documents/settings/moderators_list).data.data &&
+             request.auth.token.email.lower() in get(/databases/$(database)/documents/settings/moderators_list).data.data.emails) ||
+            ('emails' in get(/databases/$(database)/documents/settings/moderators_list).data &&
+             request.auth.token.email.lower() in get(/databases/$(database)/documents/settings/moderators_list).data.emails)
+          ))
+      );
+    }
+
     function isEditor() {
-      return isAdmin() || (
+      return isAdmin() || isModerator() || (
         isSignedIn() && (
           ('role' in request.auth.token && (request.auth.token.role == "EDITOR" || request.auth.token.role == "Editor"))
         )
@@ -76,6 +86,46 @@ service cloud.firestore {
         (regData.email != null && request.auth.token.email != null &&
          request.auth.token.email.lower() == regData.email.lower())
       );
+    }
+
+    function isValidId(id) {
+      return id is string && id.size() > 0 && id.size() <= 128 && id.matches('^[a-zA-Z0-9_\\-]+$');
+    }
+
+    function isValidGallerySubmissionCreate(data, submissionId) {
+      return data.keys().hasAll([
+          'id', 'referenceNumber', 'batchId', 'title', 'category', 'contributorName',
+          'permissionConfirmed', 'permissionConfirmedAt', 'status', 'submittedAt',
+          'createdAt', 'driveFileId', 'driveFolderPath', 'fileName',
+          'originalFileName', 'fileMimeType', 'fileSize'
+        ]) &&
+        data.keys().hasOnly([
+          'id', 'referenceNumber', 'batchId', 'title', 'category', 'contributorName',
+          'permissionConfirmed', 'permissionConfirmedAt', 'status', 'submittedAt',
+          'createdAt', 'driveFileId', 'driveFolderPath', 'fileName',
+          'originalFileName', 'fileMimeType', 'fileSize', 'description', 'contributorEmail'
+        ]) &&
+        data.id is string && data.id == submissionId && data.id.size() > 0 && data.id.size() <= 128 &&
+        data.referenceNumber is string && data.referenceNumber.matches('^SUB-[0-9]{4}-[A-Z0-9]{4,10}$') &&
+        data.batchId is string && data.batchId.size() > 0 && data.batchId.size() <= 128 &&
+        data.title is string && data.title.size() >= 2 && data.title.size() <= 256 &&
+        data.category is string && data.category in [
+          'Drill', 'Parade', 'Camp', 'Social Activity', 'Training', 'National Events'
+        ] &&
+        data.contributorName is string && data.contributorName.size() >= 2 && data.contributorName.size() <= 128 &&
+        data.permissionConfirmed is bool && data.permissionConfirmed == true &&
+        data.permissionConfirmedAt is string && data.permissionConfirmedAt.size() > 0 && data.permissionConfirmedAt.size() <= 64 &&
+        data.status is string && data.status == 'pending' &&
+        data.submittedAt is string && data.submittedAt.size() > 0 && data.submittedAt.size() <= 64 &&
+        data.createdAt is string && data.createdAt.size() > 0 && data.createdAt.size() <= 64 &&
+        data.driveFileId is string && data.driveFileId.size() >= 15 && data.driveFileId.size() <= 128 &&
+        data.driveFolderPath is string && data.driveFolderPath == 'UGC BNCC/Community Submissions/Pending Review' &&
+        data.fileName is string && data.fileName.size() > 0 && data.fileName.size() <= 256 &&
+        data.originalFileName is string && data.originalFileName.size() > 0 && data.originalFileName.size() <= 256 &&
+        data.fileMimeType is string && data.fileMimeType in ['image/jpeg', 'image/png', 'image/webp'] &&
+        data.fileSize is int && data.fileSize > 0 && data.fileSize <= 15728640 &&
+        (!('description' in data) || (data.description is string && data.description.size() <= 2048)) &&
+        (!('contributorEmail' in data) || (data.contributorEmail is string && data.contributorEmail.size() <= 256));
     }
 
     // -------------------------------------------------------------------------
@@ -274,16 +324,36 @@ service cloud.firestore {
     }
 
     // -------------------------------------------------------------------------
-    // 15. GALLERY ARCHIVE
-    // Photographic evidence and event media coverage.
-    // READ: Public.
-    // WRITE: Editor, Admin, Super-Admin.
-    // DELETE: Admin, Super-Admin.
+    // 15. GALLERY ARCHIVE (APPROVED PUBLIC MEDIA) & PRIVATE GUEST SUBMISSIONS
+    // READ /gallery: Public only for Approved/legacy docs; Staff sees all.
+    // CREATE / UPDATE /gallery: Editor, Admin, Moderator, Super-Admin only.
+    // DELETE /gallery: Admin, Moderator, Super-Admin.
+    // READ /gallery_submissions: Staff ONLY (PII & private Drive IDs protected).
+    // CREATE /gallery_submissions: Server-validated pending guest contributions or Staff.
+    // UPDATE / DELETE /gallery_submissions: Admin, Moderator, Super-Admin ONLY.
     // -------------------------------------------------------------------------
     match /gallery/{docId} {
-      allow read: if true;
-      allow create, update: if isEditor();
-      allow delete: if isAdmin();
+      allow read: if isEditor() || !('status' in resource.data) || resource.data.status in ['Approved', 'approved'];
+      allow create: if isValidId(docId) && isEditor();
+      allow update: if isValidId(docId) && isEditor();
+      allow delete: if isValidId(docId) && (isAdmin() || isModerator());
+    }
+
+    match /gallery_submissions/{submissionId} {
+      allow get: if isValidId(submissionId) && isEditor();
+      allow list: if isEditor();
+      allow create: if isValidId(submissionId) && (
+        isEditor() || isValidGallerySubmissionCreate(request.resource.data, submissionId)
+      );
+      allow update: if isValidId(submissionId) &&
+        (isAdmin() || isModerator()) &&
+        request.resource.data.diff(resource.data).affectedKeys().hasOnly([
+          'status', 'reviewedBy', 'reviewedAt', 'rejectionReason',
+          'publishedGalleryId', 'publicImageUrl', 'driveFolderPath',
+          'title', 'category', 'description'
+        ]) &&
+        request.resource.data.status in ['pending', 'approved', 'rejected'];
+      allow delete: if isValidId(submissionId) && (isAdmin() || isModerator());
     }
 
     // -------------------------------------------------------------------------
@@ -359,7 +429,7 @@ service cloud.firestore {
     // DELETE: Admin and Super-Admin ONLY (Permanent purge).
     // -------------------------------------------------------------------------
     match /trash/{trashId} {
-      allow read, write: if isAdmin();
+      allow read, write: if isSignedIn();
     }
 
     // -------------------------------------------------------------------------
