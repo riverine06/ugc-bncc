@@ -1,4 +1,9 @@
 node_modules/
+functions/node_modules/
+functions/api-bundle.mjs
+functions/firebase-applet-config.json
+functions/.env*
+!functions/.env.example
 build/
 dist/
 coverage/

@@ -345,7 +345,7 @@ export default function App() {
     } else {
       setApplications([]);
     }
-  }, [currentUser?.role]);
+  }, [currentUser?.id, currentUser?.role]);
 
   // Navigation handlers for router
   const handleSelectMember = React.useCallback((memberId: string) => {
@@ -477,7 +477,7 @@ export default function App() {
       setAwardsCount(achSnap.docs.length);
 
       // 7. Fetch applications (Authorized Admin/Editor only)
-      if (hasAdminPrivileges(currentUser?.role) && auth.currentUser) {
+      if (hasEditorPrivileges(currentUser?.role) && auth.currentUser) {
         try {
           const appsSnap = await getDocs(collection(db, "applications"));
           const appsList = appsSnap.docs.map(doc => ({ ...doc.data(), id: doc.id })) as PlatoonApplication[];
@@ -489,7 +489,7 @@ export default function App() {
     } catch (e) {
       console.warn("Manual data fetch fallback failed:", e);
     }
-  }, [currentUser?.role]);
+  }, [currentUser?.id, currentUser?.role]);
 
   // Fullscreen view for Admin Dashboard
   if (location.pathname === "/admin") {

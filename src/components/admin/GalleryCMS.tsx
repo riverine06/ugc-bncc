@@ -47,6 +47,7 @@ import {
   isGoogleDriveConnected,
   isSuperAdminOnly,
 } from "../../services/auth";
+import { apiUrl, parseApiJson } from "../../utils/apiClient";
 import { User } from "../../types";
 
 interface GalleryCMSProps {
@@ -133,12 +134,15 @@ function GalleryMediaImage({
         }
 
         const res = await fetch(
-          `/api/gallery/submissions/${encodeURIComponent(item.id)}/preview`,
+          apiUrl(`/api/gallery/submissions/${encodeURIComponent(item.id)}/preview`),
           { headers }
         );
+        const contentType = (res.headers.get("content-type") || "").toLowerCase();
         if (!res.ok) {
-          const errBody = await res.json().catch(() => ({}));
-          throw new Error(errBody.error || `Preview unavailable (${res.status})`);
+          await parseApiJson(res, `Preview unavailable (${res.status})`);
+        }
+        if (contentType.includes("text/html") || !contentType.startsWith("image/")) {
+          throw new Error("Backend API connection required for private preview.");
         }
         const blob = await res.blob();
         createdObjectUrl = URL.createObjectURL(blob);
@@ -255,6 +259,15 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
   const [uploadProgress, setUploadProgress] = React.useState<number | null>(null);
   const fileInputRef = React.useRef<HTMLInputElement>(null);
 
+  // Batch moderation & Bulk Reject Modal state
+  const [batchProgress, setBatchProgress] = React.useState<{
+    action: string;
+    completed: number;
+    total: number;
+  } | null>(null);
+  const [showBulkRejectModal, setShowBulkRejectModal] = React.useState(false);
+  const [bulkRejectReason, setBulkRejectReason] = React.useState("");
+
   // Google Drive Integration State (Super Admin controls, server health check for staff queue)
   const [driveConnected, setDriveConnected] = React.useState<boolean>(isGoogleDriveConnected());
   const [connectingDrive, setConnectingDrive] = React.useState<boolean>(false);
@@ -266,9 +279,9 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
       if (localToken) {
         headers["Authorization"] = `Bearer ${localToken}`;
       }
-      const res = await fetch("/api/drive/status?verify=1", { headers });
+      const res = await fetch(apiUrl("/api/drive/status?verify=1"), { headers });
       if (res.ok) {
-        const data = await res.json();
+        const data = await parseApiJson<any>(res).catch(() => ({}));
         setDriveConnected(Boolean(data.connected));
         return;
       }
@@ -494,7 +507,7 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
     }
 
     const res = await fetch(
-      `/api/gallery/submissions/${encodeURIComponent(photo.id)}/moderate`,
+      apiUrl(`/api/gallery/submissions/${encodeURIComponent(photo.id)}/moderate`),
       {
         method: "POST",
         headers,
@@ -502,11 +515,7 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
       }
     );
 
-    const data = await res.json().catch(() => ({}));
-    if (!res.ok) {
-      throw new Error(data.error || `Moderation failed (HTTP ${res.status})`);
-    }
-    return data;
+    return await parseApiJson<any>(res, `Moderation failed (HTTP ${res.status})`);
   };
 
   const removeSubmissionFromLocalState = (photo: any) => {
@@ -744,6 +753,161 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
     });
   };
 
+  const handleBulkApprove = async () => {
+    const targets = selectedIds
+      .map((id) => photos.find((p) => p.id === id))
+      .filter((p): p is any => Boolean(p) && normalizeStatus(p.status) !== "Approved");
+
+    if (targets.length === 0) {
+      showToast("All selected photos are already approved and published.", "info");
+      return;
+    }
+
+    setBatchProgress({ action: "Approving", completed: 0, total: targets.length });
+    let succeeded = 0;
+    let failed = 0;
+    let firstError = "";
+    const succeededIds: string[] = [];
+
+    for (let i = 0; i < targets.length; i++) {
+      const photo = targets[i];
+      try {
+        if (photo._source === "submission") {
+          const result = await executeServerModeration(photo, "approve");
+          const updatedPatch = {
+            status: "approved",
+            publishedGalleryId: result.publishedGalleryId,
+            publicImageUrl: result.publicImageUrl,
+            reviewedBy: result.reviewedBy,
+            reviewedAt: result.reviewedAt,
+            driveFolderPath: "UGC BNCC/Public/Gallery",
+          };
+          updateLocalCacheItem("gallery_submissions", photo.id, updatedPatch);
+          setSubmissionDocs((prev) =>
+            prev.map((s) => (s.id === photo.id ? { ...s, ...updatedPatch } : s))
+          );
+        } else {
+          const nowIso = new Date().toISOString();
+          await updateDocument("gallery", photo.id, {
+            status: "Approved",
+            reviewedBy: reviewerEmail,
+            reviewedAt: nowIso,
+          });
+          setGalleryDocs((prev) =>
+            prev.map((g) =>
+              g.id === photo.id ? { ...g, status: "Approved", reviewedBy: reviewerEmail, reviewedAt: nowIso } : g
+            )
+          );
+        }
+        succeeded++;
+        succeededIds.push(photo.id);
+      } catch (err: any) {
+        failed++;
+        if (!firstError) firstError = err?.message || "Approval failed";
+      } finally {
+        setBatchProgress({ action: "Approving", completed: i + 1, total: targets.length });
+      }
+    }
+
+    setBatchProgress(null);
+    if (succeededIds.length > 0) {
+      setSelectedIds((prev) => prev.filter((id) => !succeededIds.includes(id)));
+      onRefresh();
+    }
+
+    if (failed === 0) {
+      showToast(`Approved and published ${succeeded} photo(s) to the Public Gallery.`, "success");
+    } else {
+      showToast(
+        `Approved ${succeeded} of ${targets.length} (${failed} failed: ${firstError}).`,
+        succeeded > 0 ? "info" : "error"
+      );
+    }
+  };
+
+  const handleConfirmBulkReject = async () => {
+    const targets = selectedIds
+      .map((id) => photos.find((p) => p.id === id))
+      .filter((p): p is any => Boolean(p) && normalizeStatus(p.status) !== "Rejected");
+
+    if (targets.length === 0) {
+      setShowBulkRejectModal(false);
+      return;
+    }
+
+    const reasonText = bulkRejectReason.trim();
+    setBatchProgress({ action: "Rejecting", completed: 0, total: targets.length });
+    let succeeded = 0;
+    let failed = 0;
+    let firstError = "";
+    const succeededIds: string[] = [];
+
+    for (let i = 0; i < targets.length; i++) {
+      const photo = targets[i];
+      try {
+        if (photo._source === "submission") {
+          const result = await executeServerModeration(photo, "reject", reasonText);
+          const publishedId =
+            String(photo.publishedGalleryId || "").trim() ||
+            `gal_${String(photo.id).replace(/^sub_/, "")}`;
+          const rejectedPatch: Record<string, any> = {
+            status: "rejected",
+            reviewedBy: result.reviewedBy || reviewerEmail,
+            reviewedAt: result.reviewedAt || new Date().toISOString(),
+            publishedGalleryId: "",
+            publicImageUrl: "",
+          };
+          if (reasonText) rejectedPatch.rejectionReason = reasonText;
+          if (result.driveSynced) rejectedPatch.driveFolderPath = "UGC BNCC/Community Submissions/Rejected";
+
+          updateLocalCacheItem("gallery_submissions", photo.id, rejectedPatch);
+          removeLocalCacheItem("gallery", publishedId);
+          setSubmissionDocs((prev) =>
+            prev.map((s) => (s.id === photo.id ? { ...s, ...rejectedPatch } : s))
+          );
+          setGalleryDocs((prev) => prev.filter((g) => g.id !== publishedId));
+        } else {
+          const nowIso = new Date().toISOString();
+          await updateDocument("gallery", photo.id, {
+            status: "Rejected",
+            reviewedBy: reviewerEmail,
+            reviewedAt: nowIso,
+            ...(reasonText ? { rejectionReason: reasonText } : {}),
+          });
+          setGalleryDocs((prev) =>
+            prev.map((g) =>
+              g.id === photo.id ? { ...g, status: "Rejected", reviewedBy: reviewerEmail, reviewedAt: nowIso } : g
+            )
+          );
+        }
+        succeeded++;
+        succeededIds.push(photo.id);
+      } catch (err: any) {
+        failed++;
+        if (!firstError) firstError = err?.message || "Rejection failed";
+      } finally {
+        setBatchProgress({ action: "Rejecting", completed: i + 1, total: targets.length });
+      }
+    }
+
+    setBatchProgress(null);
+    setShowBulkRejectModal(false);
+    setBulkRejectReason("");
+    if (succeededIds.length > 0) {
+      setSelectedIds((prev) => prev.filter((id) => !succeededIds.includes(id)));
+      onRefresh();
+    }
+
+    if (failed === 0) {
+      showToast(`Rejected ${succeeded} selected submission(s).`, "info");
+    } else {
+      showToast(
+        `Rejected ${succeeded} of ${targets.length} (${failed} failed: ${firstError}).`,
+        succeeded > 0 ? "info" : "error"
+      );
+    }
+  };
+
   const handleBulkDelete = () => {
     if (selectedIds.length === 0) return;
     setConfirmDialog({
@@ -751,26 +915,31 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
       message: `Remove ${selectedIds.length} selected gallery entries (guest submissions will be deleted from the queue; official photos move to Recycle Bin)?`,
       onConfirm: async () => {
         setConfirmBusy(true);
+        const idsToProcess = [...selectedIds];
+        setBatchProgress({ action: "Removing", completed: 0, total: idsToProcess.length });
         try {
           let count = 0;
-          for (const id of selectedIds) {
+          for (let i = 0; i < idsToProcess.length; i++) {
+            const id = idsToProcess[i];
             const target = photos.find((p) => p.id === id);
-            if (!target) continue;
-            if (target._source === "submission") {
-              await deleteSubmissionWithFallback(target);
-            } else {
-              await softDeleteRecord(
-                "gallery",
-                id,
-                target.title,
-                target,
-                auth.currentUser?.email || "admin@ugcbncc.org",
-                auth.currentUser?.uid || "admin"
-              );
-              removeLocalCacheItem("gallery", id);
-              setGalleryDocs((prev) => prev.filter((g) => g.id !== id));
+            if (target) {
+              if (target._source === "submission") {
+                await deleteSubmissionWithFallback(target);
+              } else {
+                await softDeleteRecord(
+                  "gallery",
+                  id,
+                  target.title,
+                  target,
+                  auth.currentUser?.email || "admin@ugcbncc.org",
+                  auth.currentUser?.uid || "admin"
+                );
+                removeLocalCacheItem("gallery", id);
+                setGalleryDocs((prev) => prev.filter((g) => g.id !== id));
+              }
+              count++;
             }
-            count++;
+            setBatchProgress({ action: "Removing", completed: i + 1, total: idsToProcess.length });
           }
           showToast(`Successfully removed ${count} selected asset(s)`, "success");
           setSelectedIds([]);
@@ -778,6 +947,7 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
         } catch (err: any) {
           showToast(err?.message || "Failed to remove selected assets.", "error");
         } finally {
+          setBatchProgress(null);
           setConfirmBusy(false);
           setConfirmDialog(null);
         }
@@ -912,6 +1082,78 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
     }
   };
 
+  const pendingPhotoIds = React.useMemo(
+    () => photos.filter((p) => normalizeStatus(p.status) === "Pending").map((p) => p.id),
+    [photos]
+  );
+
+  const allPendingSelected =
+    pendingPhotoIds.length > 0 && pendingPhotoIds.every((id) => selectedIds.includes(id));
+
+  const handleSelectAllPending = () => {
+    if (pendingPhotoIds.length === 0) return;
+    if (allPendingSelected) {
+      setSelectedIds((prev) => prev.filter((id) => !pendingPhotoIds.includes(id)));
+    } else {
+      setSelectedIds((prev) => Array.from(new Set([...prev, ...pendingPhotoIds])));
+    }
+  };
+
+  const selectedApprovableCount = React.useMemo(
+    () =>
+      selectedIds.filter((id) => {
+        const p = photos.find((item) => item.id === id);
+        return p && normalizeStatus(p.status) !== "Approved";
+      }).length,
+    [selectedIds, photos]
+  );
+
+  const selectedRejectableCount = React.useMemo(
+    () =>
+      selectedIds.filter((id) => {
+        const p = photos.find((item) => item.id === id);
+        return p && normalizeStatus(p.status) !== "Rejected";
+      }).length,
+    [selectedIds, photos]
+  );
+
+  const lightboxIndex = React.useMemo(
+    () => (lightboxPhoto ? sortedPhotos.findIndex((p) => p.id === lightboxPhoto.id) : -1),
+    [lightboxPhoto, sortedPhotos]
+  );
+
+  const handleStepLightbox = React.useCallback(
+    (direction: -1 | 1) => {
+      if (lightboxIndex < 0) return;
+      const nextIndex = lightboxIndex + direction;
+      if (nextIndex >= 0 && nextIndex < sortedPhotos.length) {
+        setRejectionReason("");
+        setLightboxPhoto(sortedPhotos[nextIndex]);
+      }
+    },
+    [lightboxIndex, sortedPhotos]
+  );
+
+  React.useEffect(() => {
+    if (!lightboxPhoto) return;
+    const onKeyDown = (e: KeyboardEvent) => {
+      const tag = (document.activeElement?.tagName || "").toUpperCase();
+      if (tag === "INPUT" || tag === "TEXTAREA" || tag === "SELECT") return;
+      if (e.key === "ArrowLeft") {
+        e.preventDefault();
+        handleStepLightbox(-1);
+      } else if (e.key === "ArrowRight") {
+        e.preventDefault();
+        handleStepLightbox(1);
+      } else if (e.key === "Escape") {
+        setLightboxPhoto(null);
+        setRejectionReason("");
+      }
+    };
+    window.addEventListener("keydown", onKeyDown);
+    return () => window.removeEventListener("keydown", onKeyDown);
+  }, [lightboxPhoto, handleStepLightbox]);
+
   return (
     <div id="gallery-cms-panel" className="space-y-6 text-xs relative">
       {/* Toast notifications */}
@@ -954,7 +1196,7 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
                 type="button"
                 disabled={confirmBusy}
                 onClick={() => setConfirmDialog(null)}
-                className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-300 px-3.5 py-1.5 rounded text-[10px] font-bold uppercase cursor-pointer disabled:opacity-50"
+                className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 px-3.5 py-1.5 rounded text-[10px] font-bold uppercase cursor-pointer disabled:opacity-50"
               >
                 CANCEL
               </button>
@@ -972,10 +1214,67 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
         </div>
       )}
 
-      {/* Fullscreen Lightbox Image Preview with Moderation Actions */}
+      {/* Bulk Reject Modal */}
+      {showBulkRejectModal && (
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/70 backdrop-blur-xs p-4">
+          <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 max-w-md w-full shadow-2xl space-y-4">
+            <div className="flex items-center space-x-2.5 text-rose-500">
+              <XCircle className="h-5 w-5 shrink-0" />
+              <h4 className="text-sm font-bold font-mono uppercase tracking-wider">
+                Bulk Reject {selectedRejectableCount} Item(s)
+              </h4>
+            </div>
+            <p className="text-slate-600 dark:text-slate-300 text-[11px] leading-relaxed">
+              Selected submissions will be marked Rejected, kept private, and hidden from the public archive.
+            </p>
+            <div className="space-y-1.5">
+              <label className="block text-[10px] font-mono text-slate-500 dark:text-slate-400 uppercase font-bold">
+                Shared Rejection Note (Optional)
+              </label>
+              <input
+                type="text"
+                maxLength={250}
+                value={bulkRejectReason}
+                onChange={(e) => setBulkRejectReason(e.target.value)}
+                placeholder="e.g., Duplicate upload or blurry image"
+                disabled={Boolean(batchProgress)}
+                className="w-full bg-slate-50 dark:bg-slate-950 border border-slate-200 dark:border-slate-800 rounded-lg px-3 py-2 text-xs text-slate-900 dark:text-slate-100 focus:outline-none focus:border-amber-500"
+              />
+            </div>
+            <div className="flex justify-end gap-2.5 pt-2 font-mono">
+              <button
+                type="button"
+                disabled={Boolean(batchProgress)}
+                onClick={() => {
+                  setShowBulkRejectModal(false);
+                  setBulkRejectReason("");
+                }}
+                className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-3.5 py-1.5 rounded text-[10px] font-bold uppercase cursor-pointer disabled:opacity-50"
+              >
+                Cancel
+              </button>
+              <button
+                type="button"
+                disabled={Boolean(batchProgress)}
+                onClick={handleConfirmBulkReject}
+                className="bg-rose-600 hover:bg-rose-700 text-white px-4 py-1.5 rounded text-[10px] font-bold uppercase cursor-pointer disabled:opacity-50 flex items-center space-x-1.5"
+              >
+                {batchProgress && <Loader2 className="h-3 w-3 animate-spin" />}
+                <span>
+                  {batchProgress
+                    ? `Rejecting ${batchProgress.completed}/${batchProgress.total}...`
+                    : `Reject ${selectedRejectableCount} Selected`}
+                </span>
+              </button>
+            </div>
+          </div>
+        </div>
+      )}
+
+      {/* Fullscreen Lightbox Image Preview with Moderation Actions & Stepper */}
       {lightboxPhoto && (
         <div
-          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-sm p-4"
+          className="fixed inset-0 z-50 flex items-center justify-center bg-black/90 backdrop-blur-sm p-3 sm:p-4"
           onClick={() => {
             setLightboxPhoto(null);
             setRejectionReason("");
@@ -985,8 +1284,8 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
             className="bg-slate-900 border border-slate-800 rounded-2xl max-w-3xl w-full max-h-[92vh] overflow-y-auto shadow-2xl flex flex-col"
             onClick={(e) => e.stopPropagation()}
           >
-            <div className="flex items-center justify-between px-5 py-3.5 border-b border-slate-800 gap-2">
-              <div className="flex items-center space-x-2.5 min-w-0">
+            <div className="flex flex-wrap items-center justify-between px-4 sm:px-5 py-3 border-b border-slate-800 gap-2">
+              <div className="flex items-center space-x-2.5 min-w-0 flex-1">
                 <span
                   className={`px-2 py-0.5 rounded font-mono text-[9px] font-bold uppercase shrink-0 ${
                     normalizeStatus(lightboxPhoto.status) === "Pending"
@@ -1002,15 +1301,45 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
                   {lightboxPhoto.title}
                 </h4>
               </div>
-              <button
-                className="text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 p-1.5 rounded-lg cursor-pointer shrink-0"
-                onClick={() => {
-                  setLightboxPhoto(null);
-                  setRejectionReason("");
-                }}
-              >
-                <X className="h-5 w-5" />
-              </button>
+
+              <div className="flex items-center space-x-1.5 shrink-0">
+                {lightboxIndex >= 0 && sortedPhotos.length > 1 && (
+                  <div className="flex items-center space-x-1 bg-slate-950 border border-slate-800 rounded-lg p-0.5 mr-1">
+                    <button
+                      type="button"
+                      disabled={lightboxIndex <= 0}
+                      onClick={() => handleStepLightbox(-1)}
+                      className="p-1 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                      title="Previous submission (Left Arrow)"
+                      aria-label="Previous submission"
+                    >
+                      <ChevronLeft className="h-4 w-4" />
+                    </button>
+                    <span className="px-1.5 font-mono text-[10px] text-slate-300 tabular-nums whitespace-nowrap">
+                      {lightboxIndex + 1} / {sortedPhotos.length}
+                    </span>
+                    <button
+                      type="button"
+                      disabled={lightboxIndex >= sortedPhotos.length - 1}
+                      onClick={() => handleStepLightbox(1)}
+                      className="p-1 rounded text-slate-300 hover:text-white hover:bg-slate-800 disabled:opacity-35 cursor-pointer disabled:cursor-not-allowed"
+                      title="Next submission (Right Arrow)"
+                      aria-label="Next submission"
+                    >
+                      <ChevronRight className="h-4 w-4" />
+                    </button>
+                  </div>
+                )}
+                <button
+                  className="text-slate-400 hover:text-white bg-slate-800 hover:bg-slate-700 p-1.5 rounded-lg cursor-pointer shrink-0"
+                  onClick={() => {
+                    setLightboxPhoto(null);
+                    setRejectionReason("");
+                  }}
+                >
+                  <X className="h-5 w-5" />
+                </button>
+              </div>
             </div>
 
             <div className="bg-black flex items-center justify-center p-2 min-h-[240px] max-h-[54vh]">
@@ -1347,35 +1676,106 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
                 </button>
               </div>
 
-              <div className="flex items-center space-x-3 text-[10px] font-mono text-slate-500">
-                <span>{filteredPhotos.length} photo logs matching</span>
-                {selectedIds.length > 0 && (
-                  <div className="flex items-center space-x-2">
-                    <span className="text-amber-500 font-bold">({selectedIds.length} Checked)</span>
-                    <button
-                      onClick={handleBulkDelete}
-                      className="bg-red-600 hover:bg-red-700 text-white px-2 py-0.5 rounded text-[9px] uppercase font-bold flex items-center space-x-1 cursor-pointer"
-                    >
-                      <Trash2 className="h-2.5 w-2.5" />
-                      <span>BULK REMOVE</span>
-                    </button>
-                  </div>
-                )}
+              <div className="flex items-center justify-between sm:justify-end gap-3 text-[10px] font-mono text-slate-500 dark:text-slate-400">
+                <span className="tabular-nums">{filteredPhotos.length} photo logs matching</span>
               </div>
             </div>
           </div>
 
-          {paginatedPhotos.length > 0 && (
-            <div className="bg-slate-100/50 dark:bg-slate-900/40 p-2.5 px-4 rounded-lg flex items-center space-x-3 border border-slate-200 dark:border-slate-800">
-              <input
-                type="checkbox"
-                checked={paginatedPhotos.length > 0 && paginatedPhotos.every((p) => selectedIds.includes(p.id))}
-                onChange={handleToggleSelectAll}
-                className="rounded border-slate-300 dark:border-slate-700 text-amber-500 focus:ring-amber-500 h-4 w-4 cursor-pointer"
-              />
-              <span className="font-mono text-[9px] text-slate-500 uppercase font-semibold">
-                Select All Visible On Page
-              </span>
+          {/* Selection & Bulk Moderation Bar */}
+          {(paginatedPhotos.length > 0 || pendingPhotoIds.length > 0 || selectedIds.length > 0) && (
+            <div className="bg-slate-100/70 dark:bg-slate-900/60 p-3 rounded-xl border border-slate-200 dark:border-slate-800 space-y-2.5">
+              <div className="flex flex-wrap items-center justify-between gap-2.5">
+                <div className="flex flex-wrap items-center gap-3">
+                  {paginatedPhotos.length > 0 && (
+                    <label className="flex items-center space-x-2 cursor-pointer">
+                      <input
+                        type="checkbox"
+                        checked={paginatedPhotos.length > 0 && paginatedPhotos.every((p) => selectedIds.includes(p.id))}
+                        onChange={handleToggleSelectAll}
+                        className="rounded border-slate-300 dark:border-slate-700 text-amber-500 focus:ring-amber-500 h-4 w-4 cursor-pointer"
+                      />
+                      <span className="font-mono text-[10px] text-slate-700 dark:text-slate-300 uppercase font-bold whitespace-nowrap">
+                        Select Page ({paginatedPhotos.length})
+                      </span>
+                    </label>
+                  )}
+
+                  {pendingPhotoIds.length > 0 && (
+                    <button
+                      type="button"
+                      disabled={Boolean(batchProgress)}
+                      onClick={handleSelectAllPending}
+                      className={`px-2.5 py-1 rounded-md font-mono text-[10px] font-bold uppercase border transition cursor-pointer whitespace-nowrap tabular-nums ${
+                        allPendingSelected
+                          ? "bg-amber-500 text-slate-950 border-amber-500"
+                          : "bg-white dark:bg-slate-950 text-amber-700 dark:text-amber-300 border-amber-500/40 hover:bg-amber-500/10"
+                      }`}
+                    >
+                      {allPendingSelected
+                        ? `Pending Selected (${pendingPhotoIds.length})`
+                        : `Select All Pending (${pendingPhotoIds.length})`}
+                    </button>
+                  )}
+                </div>
+
+                {selectedIds.length > 0 && (
+                  <div className="flex flex-wrap items-center gap-2">
+                    <span className="font-mono text-[10px] font-bold text-amber-700 dark:text-amber-400 tabular-nums whitespace-nowrap">
+                      {batchProgress
+                        ? `${batchProgress.action} ${batchProgress.completed}/${batchProgress.total}...`
+                        : `${selectedIds.length} Selected`}
+                    </span>
+
+                    {selectedApprovableCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={Boolean(batchProgress)}
+                        onClick={handleBulkApprove}
+                        className="bg-emerald-600 hover:bg-emerald-500 text-white px-2.5 py-1.5 rounded-lg text-[10px] font-mono uppercase font-bold flex items-center space-x-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                      >
+                        {batchProgress?.action === "Approving" ? (
+                          <Loader2 className="h-3 w-3 animate-spin" />
+                        ) : (
+                          <Check className="h-3 w-3" />
+                        )}
+                        <span>Approve ({selectedApprovableCount})</span>
+                      </button>
+                    )}
+
+                    {selectedRejectableCount > 0 && (
+                      <button
+                        type="button"
+                        disabled={Boolean(batchProgress)}
+                        onClick={() => setShowBulkRejectModal(true)}
+                        className="bg-rose-600/15 hover:bg-rose-600 text-rose-700 dark:text-rose-300 hover:text-white border border-rose-500/40 px-2.5 py-1.5 rounded-lg text-[10px] font-mono uppercase font-bold flex items-center space-x-1 cursor-pointer disabled:opacity-50 whitespace-nowrap transition-colors"
+                      >
+                        <XCircle className="h-3 w-3" />
+                        <span>Reject ({selectedRejectableCount})</span>
+                      </button>
+                    )}
+
+                    <button
+                      type="button"
+                      disabled={Boolean(batchProgress)}
+                      onClick={handleBulkDelete}
+                      className="bg-rose-600 hover:bg-rose-700 text-white px-2.5 py-1.5 rounded-lg text-[10px] font-mono uppercase font-bold flex items-center space-x-1 cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    >
+                      <Trash2 className="h-3 w-3" />
+                      <span>Remove ({selectedIds.length})</span>
+                    </button>
+
+                    <button
+                      type="button"
+                      disabled={Boolean(batchProgress)}
+                      onClick={() => setSelectedIds([])}
+                      className="text-slate-600 dark:text-slate-300 hover:text-slate-900 dark:hover:text-white px-2 py-1 text-[10px] font-mono uppercase font-bold cursor-pointer disabled:opacity-50 whitespace-nowrap"
+                    >
+                      Clear
+                    </button>
+                  </div>
+                )}
+              </div>
             </div>
           )}
 
@@ -1796,7 +2196,7 @@ export default function GalleryCMS({ onRefresh, currentUser }: GalleryCMSProps) 
                   <button
                     type="button"
                     onClick={handleCancelEdit}
-                    className="bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-300 font-mono font-black uppercase px-3 py-2 text-[10px] tracking-wider transition-all cursor-pointer rounded"
+                    className="bg-slate-200 hover:bg-slate-300 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 font-mono font-black uppercase px-3 py-2 text-[10px] tracking-wider transition-all cursor-pointer rounded"
                   >
                     Cancel
                   </button>

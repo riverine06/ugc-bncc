@@ -1,6 +1,7 @@
 import { auth } from "../firebase";
 import { getGoogleAccessToken, authService, AUTHORIZED_ADMIN_EMAILS, setGoogleAccessToken } from "./auth";
 import { sanitizeFilename, sanitizeStorageFolder } from "../utils/fileValidation";
+import { apiUrl, parseApiJson } from "../utils/apiClient";
 
 export interface DriveFileMetadata {
   id?: string;
@@ -145,7 +146,7 @@ export async function uploadFileWithMetadata(
 
   const executeUpload = async (token: string | null) => {
     const headers = await buildDriveRequestHeaders(token);
-    return fetch("/api/drive/upload", {
+    return fetch(apiUrl("/api/drive/upload"), {
       method: "POST",
       headers,
       body: buildFormData(),
@@ -175,13 +176,11 @@ export async function uploadFileWithMetadata(
     }
   }
 
-  if (!res.ok) {
-    const errBody = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-    throw new Error(errBody.error || `Google Drive upload failed with status ${res.status}`);
-  }
-
   if (onProgress) onProgress(85);
-  const data = await res.json();
+  const data = await parseApiJson<any>(
+    res,
+    `Google Drive upload failed with status ${res.status}`
+  );
 
   const now = new Date().toISOString();
   const metadata: Omit<DriveFileMetadata, "id"> = {
@@ -273,18 +272,16 @@ export async function uploadPhotoSource(
     body.imageUrl = photoSource;
   }
 
-  const res = await fetch("/api/drive/upload", {
+  const res = await fetch(apiUrl("/api/drive/upload"), {
     method: "POST",
     headers,
     body: JSON.stringify(body),
   });
 
-  if (!res.ok) {
-    const errBody = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-    throw new Error(errBody.error || `Photo upload failed with status ${res.status}`);
-  }
-
-  const data = await res.json();
+  const data = await parseApiJson<any>(
+    res,
+    `Photo upload failed with status ${res.status}`
+  );
   return data.url;
 }
 
@@ -302,7 +299,7 @@ export async function deleteFile(urlOrFileId: string): Promise<void> {
   let accessToken = getGoogleAccessToken();
   const headers = await buildDriveRequestHeaders(accessToken);
 
-  let res = await fetch(`/api/drive/files/${encodeURIComponent(driveFileId)}`, {
+  let res = await fetch(apiUrl(`/api/drive/files/${encodeURIComponent(driveFileId)}`), {
     method: "DELETE",
     headers,
   });
@@ -315,7 +312,7 @@ export async function deleteFile(urlOrFileId: string): Promise<void> {
         accessToken = await authService.requestGoogleDriveAuthorization();
         if (accessToken) {
           const retryHeaders = await buildDriveRequestHeaders(accessToken);
-          res = await fetch(`/api/drive/files/${encodeURIComponent(driveFileId)}`, {
+          res = await fetch(apiUrl(`/api/drive/files/${encodeURIComponent(driveFileId)}`), {
             method: "DELETE",
             headers: retryHeaders,
           });
@@ -362,11 +359,11 @@ export async function getFileMetadata(urlOrFileId: string): Promise<any | null> 
   const accessToken = getGoogleAccessToken();
   const headers = await buildDriveRequestHeaders(accessToken);
 
-  const res = await fetch(`/api/drive/files/${encodeURIComponent(driveFileId)}/metadata`, {
+  const res = await fetch(apiUrl(`/api/drive/files/${encodeURIComponent(driveFileId)}/metadata`), {
     headers,
   });
   if (!res.ok) return null;
-  return await res.json();
+  return await parseApiJson(res).catch(() => null);
 }
 
 /**
@@ -376,11 +373,11 @@ export async function listFiles(category: string = "gallery"): Promise<any[]> {
   const accessToken = getGoogleAccessToken();
   const headers = await buildDriveRequestHeaders(accessToken);
 
-  const res = await fetch(`/api/drive/list?category=${encodeURIComponent(category)}`, {
+  const res = await fetch(apiUrl(`/api/drive/list?category=${encodeURIComponent(category)}`), {
     headers,
   });
   if (!res.ok) return [];
-  const data = await res.json();
+  const data = await parseApiJson<any>(res).catch(() => ({}));
   return data.files || [];
 }
 

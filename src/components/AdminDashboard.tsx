@@ -29,6 +29,7 @@ import {
 import { User, UserRole, Member, PlatoonEvent, PlatoonApplication, BNCCRank, MemberStatus } from "../types";
 import { isGoogleDriveConnected, authService, getGoogleAccessToken } from "../services/auth";
 import { uploadFileToStorage, auth } from "../firebase";
+import { apiUrl, parseApiJson } from "../utils/apiClient";
 
 // Import primary overview panel directly for instant tab render
 import DashboardOverview from "./admin/DashboardOverview";
@@ -56,6 +57,61 @@ function AdminPanelSkeleton() {
       <div className="h-64 bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl"></div>
     </div>
   );
+}
+
+class AdminPanelErrorBoundary extends React.Component<
+  { resetKey: string; children: React.ReactNode },
+  { hasError: boolean; message: string }
+> {
+  declare props: { resetKey: string; children: React.ReactNode };
+  declare state: { hasError: boolean; message: string };
+  declare setState: (
+    nextState:
+      | { hasError: boolean; message: string }
+      | ((prev: { hasError: boolean; message: string }) => { hasError: boolean; message: string })
+  ) => void;
+
+  constructor(props: { resetKey: string; children: React.ReactNode }) {
+    super(props);
+    this.state = { hasError: false, message: "" };
+  }
+
+  static getDerivedStateFromError(error: Error) {
+    return {
+      hasError: true,
+      message: error?.message || "An unexpected module rendering error occurred.",
+    };
+  }
+
+  componentDidUpdate(prevProps: { resetKey: string }) {
+    if (prevProps.resetKey !== this.props.resetKey && this.state.hasError) {
+      this.setState({ hasError: false, message: "" });
+    }
+  }
+
+  render() {
+    if (this.state.hasError) {
+      return (
+        <div className="bg-rose-50 dark:bg-rose-950/20 border border-rose-200 dark:border-rose-900/40 rounded-xl p-6 text-center space-y-3 font-mono my-4">
+          <ShieldAlert className="h-7 w-7 text-rose-500 mx-auto" />
+          <h4 className="text-rose-700 dark:text-rose-400 font-bold text-xs uppercase tracking-wider">
+            MODULE RENDERING RECOVERY
+          </h4>
+          <p className="text-[11px] text-slate-600 dark:text-slate-300 max-w-lg mx-auto break-words">
+            {this.state.message}
+          </p>
+          <button
+            type="button"
+            onClick={() => this.setState({ hasError: false, message: "" })}
+            className="px-4 py-1.5 bg-rose-600 hover:bg-rose-700 text-white text-[10px] font-bold uppercase rounded cursor-pointer transition-colors"
+          >
+            Retry Module
+          </button>
+        </div>
+      );
+    }
+    return this.props.children;
+  }
 }
 import { generateId, createDocument, updateDocument, softDeleteRecord, subscribeToCollection } from "../firebaseService";
 
@@ -160,9 +216,9 @@ function AdminDashboardContent({
       if (token) {
         headers["Authorization"] = `Bearer ${token}`;
       }
-      const res = await fetch("/api/drive/status?verify=1", { headers });
+      const res = await fetch(apiUrl("/api/drive/status?verify=1"), { headers });
       if (!res.ok) return false;
-      const data = await res.json();
+      const data = await parseApiJson<any>(res).catch(() => ({}));
       return Boolean(data.connected);
     } catch {
       return false;
@@ -230,18 +286,13 @@ function AdminDashboardContent({
       bodyPayload.imageUrl = photoSource;
     }
 
-    const res = await fetch("/api/drive/upload", {
+    const res = await fetch(apiUrl("/api/drive/upload"), {
       method: "POST",
       headers,
       body: JSON.stringify(bodyPayload),
     });
 
-    if (!res.ok) {
-      const errData = await res.json().catch(() => ({ error: `HTTP ${res.status}` }));
-      throw new Error(errData.error || `Upload failed (${res.status})`);
-    }
-
-    const data = await res.json();
+    const data = await parseApiJson<any>(res, `Upload failed (${res.status})`);
     return data.url;
   };
 
@@ -691,7 +742,14 @@ function AdminDashboardContent({
 
     switch (activeTab) {
       case "overview":
-        return <DashboardOverview stats={stats} onNavigate={(tab) => setActiveTab(tab)} />;
+        return (
+          <DashboardOverview
+            stats={stats}
+            pendingGalleryCount={pendingGalleryCount}
+            unreadInboxCount={unreadInboxCount}
+            onNavigate={(tab) => setActiveTab(tab)}
+          />
+        );
       case "members":
         return <MembersManager members={members} onRefresh={onRefresh} onDeleteMember={handleDeleteMember} currentUser={currentUser} />;
       case "admissions":
@@ -803,7 +861,7 @@ function AdminDashboardContent({
                     <span className="truncate">{link.label}</span>
                   </div>
                   {link.badge !== undefined && link.badge > 0 && (
-                    <span className="bg-red-500 text-white font-mono text-[9px] font-black px-1.5 py-0.2 rounded-full animate-pulse ml-2 shrink-0">
+                    <span className="bg-rose-600 text-white font-mono text-[9px] font-black px-1.5 py-0.5 rounded-full ml-2 shrink-0 tabular-nums">
                       {link.badge}
                     </span>
                   )}
@@ -845,7 +903,7 @@ function AdminDashboardContent({
       </aside>
 
       {/* 2. MOBILE HEADER & MOBILE MENU */}
-      <div className="md:hidden flex flex-col w-full h-full">
+      <div className="md:hidden flex flex-col w-full min-w-0 h-full overflow-hidden">
         <header className="relative z-50 h-16 bg-[#081e13] border-b border-[#0d2a1d] px-4 flex items-center justify-between text-[#a3b899] shrink-0">
           <div className="flex items-center space-x-2 min-w-0">
             <span className="font-display font-black text-amber-500 uppercase tracking-wider flex items-center space-x-1.5 text-xs shrink-0">
@@ -912,7 +970,7 @@ function AdminDashboardContent({
                       <span className="truncate">{link.label}</span>
                     </div>
                     {link.badge !== undefined && link.badge > 0 && (
-                      <span className="bg-red-500 text-white font-mono text-[9px] font-black px-1.5 py-0.2 rounded-full animate-pulse ml-2 shrink-0">
+                      <span className="bg-rose-600 text-white font-mono text-[9px] font-black px-1.5 py-0.5 rounded-full ml-2 shrink-0 tabular-nums">
                         {link.badge}
                       </span>
                     )}
@@ -945,46 +1003,48 @@ function AdminDashboardContent({
 
         {/* Content pane for mobile */}
         {!mobileMenuOpen && (
-          <main className="flex-1 flex flex-col overflow-hidden">
-            <div className="h-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-4 flex justify-between items-center shrink-0 gap-2">
+          <main className="flex-1 flex flex-col overflow-hidden min-w-0">
+            <div className="h-14 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-3 sm:px-4 flex justify-between items-center shrink-0 gap-2">
               <h2 className="font-display font-black text-slate-900 dark:text-white uppercase text-xs truncate min-w-0">
                 {getActiveTabTitle()}
               </h2>
-              <div className="flex items-center space-x-2 shrink-0">
+              <div className="flex items-center space-x-1.5 shrink-0">
                 {isSuperAdmin && (
                   <button
                     onClick={() => setShowDriveModal(true)}
-                    className={`px-2.5 py-1.5 rounded text-[9px] font-bold font-mono uppercase tracking-wider flex items-center space-x-1 border transition-all cursor-pointer ${
+                    className={`px-2.5 py-1.5 rounded text-[9px] font-bold font-mono uppercase tracking-wider flex items-center space-x-1 border transition-all cursor-pointer whitespace-nowrap ${
                       driveConnected
-                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-600 dark:text-emerald-400 hover:bg-emerald-500/20"
-                        : "bg-amber-500/10 border-amber-500/30 text-amber-600 dark:text-amber-400 hover:bg-amber-500/20"
+                        ? "bg-emerald-500/10 border-emerald-500/30 text-emerald-700 dark:text-emerald-400 hover:bg-emerald-500/20"
+                        : "bg-amber-500/10 border-amber-500/30 text-amber-700 dark:text-amber-400 hover:bg-amber-500/20"
                     }`}
                     title="Google Drive Cloud Photos & Sync (Super Admin exclusive)"
                   >
-                    <Cloud className="h-3 w-3" />
+                    <Cloud className="h-3 w-3 shrink-0" />
                     <span>{driveConnected ? "DRIVE" : "CONNECT DRIVE"}</span>
                   </button>
                 )}
                 <button
                   onClick={onViewPublicSite}
-                  className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 text-slate-700 dark:text-slate-300 px-2.5 py-1.5 rounded text-[9px] font-bold font-mono uppercase tracking-wider flex items-center space-x-1 transition-all cursor-pointer"
+                  className="bg-slate-100 dark:bg-slate-800 hover:bg-slate-200 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-200 px-2.5 py-1.5 rounded text-[9px] font-bold font-mono uppercase tracking-wider flex items-center space-x-1 transition-all cursor-pointer whitespace-nowrap"
                 >
                   <span>Live</span>
-                  <ExternalLink className="h-3 w-3" />
+                  <ExternalLink className="h-3 w-3 shrink-0" />
                 </button>
               </div>
             </div>
-            <div className="flex-1 overflow-y-auto p-4 bg-slate-50 dark:bg-slate-950">
-              <React.Suspense fallback={<AdminPanelSkeleton />}>
-                {renderActivePanel()}
-              </React.Suspense>
+            <div className="flex-1 overflow-y-auto overflow-x-hidden p-3 sm:p-4 bg-slate-50 dark:bg-slate-950">
+              <AdminPanelErrorBoundary resetKey={activeTab}>
+                <React.Suspense fallback={<AdminPanelSkeleton />}>
+                  {renderActivePanel()}
+                </React.Suspense>
+              </AdminPanelErrorBoundary>
             </div>
           </main>
         )}
       </div>
 
       {/* 3. DESKTOP RIGHT VIEW AREA */}
-      <div className="hidden md:flex flex-col flex-1 h-full overflow-hidden">
+      <div className="hidden md:flex flex-col flex-1 min-w-0 h-full overflow-hidden">
         {/* Top Header */}
         <header className="h-16 bg-white dark:bg-slate-900 border-b border-slate-200 dark:border-slate-800 px-6 flex justify-between items-center shrink-0">
           <h2 className="font-display font-black text-slate-900 dark:text-white uppercase tracking-wider text-xs">
@@ -1017,9 +1077,11 @@ function AdminDashboardContent({
 
         {/* Scroll Content panel */}
         <div className="flex-1 overflow-y-auto p-6 lg:p-8 bg-slate-50 dark:bg-slate-950">
-          <React.Suspense fallback={<AdminPanelSkeleton />}>
-            {renderActivePanel()}
-          </React.Suspense>
+          <AdminPanelErrorBoundary resetKey={activeTab}>
+            <React.Suspense fallback={<AdminPanelSkeleton />}>
+              {renderActivePanel()}
+            </React.Suspense>
+          </AdminPanelErrorBoundary>
         </div>
       </div>
 

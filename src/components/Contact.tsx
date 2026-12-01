@@ -377,7 +377,7 @@ export default function Contact({ currentUser }: ContactProps) {
   if (loading) {
     return (
       <div className="flex flex-col items-center justify-center py-20 space-y-3">
-        <Loader2 className="h-8 w-8 text-army-800 animate-spin" />
+        <Loader2 className="h-8 w-8 text-army-800 dark:text-amber-400 animate-spin" />
         <span className="text-xs font-mono text-slate-500 uppercase">Connecting Secure Hotlines...</span>
       </div>
     );

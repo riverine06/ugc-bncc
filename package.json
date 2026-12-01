@@ -6,6 +6,7 @@
   "scripts": {
     "dev": "tsx server.ts",
     "build": "vite build",
+    "build:functions": "node scripts/build-functions.mjs",
     "start": "tsx server.ts",
     "lint": "tsc --noEmit"
   },

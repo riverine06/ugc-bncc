@@ -4,12 +4,13 @@ import {
   ChevronLeft, ChevronRight, Copy, AlertTriangle, AlertCircle, XCircle, Trash2,
   Download, Image as ImageIcon, ZoomIn, CheckSquare, Eye, FileText, ExternalLink, User, Mail, Phone, MapPin, Award, Tent, Calendar,
   Paperclip, File, Home, RotateCcw,
-  Cloud, HardDrive, Loader2
+  Cloud, HardDrive, Loader2, RefreshCw
 } from "lucide-react";
 import { PlatoonApplication, Member, BNCCRank, MemberStatus } from "../../types";
-import { updateDocument, createDocument, deleteDocument, softDeleteRecord, generateId } from "../../firebaseService";
-import { auth, uploadFileToStorage, uploadPhotoSourceToStorage } from "../../firebase";
-import { authService, isGoogleDriveConnected } from "../../services/auth";
+import { updateDocument, createDocument, deleteDocument, softDeleteRecord, subscribeToCollection, generateId } from "../../firebaseService";
+import { auth, db, uploadPhotoSourceToStorage } from "../../firebase";
+import { authService, isGoogleDriveConnected, getGoogleAccessToken } from "../../services/auth";
+import { apiUrl, parseApiJson } from "../../utils/apiClient";
 
 interface AdmissionsInboxProps {
   applications: PlatoonApplication[];
@@ -29,11 +30,107 @@ interface ConfirmConfig {
   onConfirm: () => void;
 }
 
+function normalizeApplicationStatus(raw: unknown): "Pending" | "Approved" | "Rejected" {
+  const clean = String(raw || "").trim().toLowerCase();
+  if (clean === "approved" || clean === "enlisted") return "Approved";
+  if (clean === "rejected") return "Rejected";
+  return "Pending";
+}
+
+function toIsoDateString(raw: unknown): string {
+  if (!raw) return "";
+  if (typeof raw === "string") {
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? raw : parsed.toISOString();
+  }
+  if (typeof raw === "number") {
+    const parsed = new Date(raw);
+    return Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString();
+  }
+  if (typeof raw === "object") {
+    const obj = raw as { toDate?: () => Date; seconds?: number };
+    if (typeof obj.toDate === "function") {
+      try {
+        return obj.toDate().toISOString();
+      } catch {
+        return "";
+      }
+    }
+    if (typeof obj.seconds === "number") {
+      const parsed = new Date(obj.seconds * 1000);
+      return Number.isNaN(parsed.getTime()) ? "" : parsed.toISOString();
+    }
+  }
+  return "";
+}
+
+function formatDateDisplay(raw: unknown, withTime: boolean = false): string {
+  const iso = toIsoDateString(raw);
+  if (!iso) return "N/A";
+  const d = new Date(iso);
+  if (Number.isNaN(d.getTime())) return String(raw || "N/A");
+  return withTime ? d.toLocaleString() : d.toLocaleDateString();
+}
+
+function formatErrorMessage(err: any, fallback: string): string {
+  const raw = err?.message ? String(err.message) : String(err || "");
+  if (!raw) return fallback;
+  if (raw.trim().startsWith("{")) {
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed?.error) {
+        const errText = String(parsed.error);
+        if (errText.toLowerCase().includes("permission")) {
+          return "Permission denied by security rules. Please ensure you have Administrator clearance for this action.";
+        }
+        return errText;
+      }
+    } catch {
+      // ignore JSON parse failure
+    }
+  }
+  if (raw.toLowerCase().includes("missing or insufficient permissions")) {
+    return "Permission denied by security rules. Please verify your admin session.";
+  }
+  return raw;
+}
+
+function normalizeApplicationRecord(raw: any): PlatoonApplication {
+  const typeVal = String(raw?.type || "Recruit").trim();
+  const normalizedType: "Recruit" | "Cadet" | "Alumni" =
+    typeVal.toLowerCase() === "alumni"
+      ? "Alumni"
+      : typeVal.toLowerCase() === "cadet"
+      ? "Cadet"
+      : "Recruit";
+
+  return {
+    ...raw,
+    id: String(raw?.id || ""),
+    fullName: String(raw?.fullName || raw?.name || "Unnamed Applicant"),
+    email: String(raw?.email || ""),
+    phone: String(raw?.phone || ""),
+    type: normalizedType,
+    department: String(raw?.department || ""),
+    session: String(raw?.session || ""),
+    joiningYear: Number(raw?.joiningYear || new Date().getFullYear()),
+    status: normalizeApplicationStatus(raw?.status),
+    submittedAt: toIsoDateString(raw?.submittedAt || raw?.createdAt),
+    address: raw?.address ? String(raw.address) : "",
+    photoUrl: raw?.photoUrl ? String(raw.photoUrl) : "",
+    bloodGroup: raw?.bloodGroup ? String(raw.bloodGroup) : "",
+  };
+}
+
 export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsInboxProps) {
-  const [localApplications, setLocalApplications] = React.useState<PlatoonApplication[]>(applications);
+  const [localApplications, setLocalApplications] = React.useState<PlatoonApplication[]>(() =>
+    (applications || []).map(normalizeApplicationRecord)
+  );
+  const [isRefreshing, setIsRefreshing] = React.useState(false);
+  const [loadError, setLoadError] = React.useState<string | null>(null);
 
   React.useEffect(() => {
-    setLocalApplications(applications);
+    setLocalApplications((applications || []).map(normalizeApplicationRecord));
   }, [applications]);
 
   const [processingId, setProcessingId] = React.useState<string | null>(null);
@@ -48,11 +145,59 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
   const [connectingDrive, setConnectingDrive] = React.useState<boolean>(false);
   const [syncingDriveId, setSyncingDriveId] = React.useState<string | null>(null);
 
-  React.useEffect(() => {
-    const checkDrive = () => setDriveConnected(isGoogleDriveConnected());
-    window.addEventListener("focus", checkDrive);
-    return () => window.removeEventListener("focus", checkDrive);
+  const checkDriveHealth = React.useCallback(async () => {
+    try {
+      const headers: Record<string, string> = {};
+      const token = getGoogleAccessToken();
+      if (token) headers["Authorization"] = `Bearer ${token}`;
+      const res = await fetch(apiUrl("/api/drive/status?verify=1"), { headers });
+      if (res.ok) {
+        const data = await parseApiJson<any>(res).catch(() => ({}));
+        setDriveConnected(Boolean(data.connected) || isGoogleDriveConnected());
+        return;
+      }
+    } catch {
+      // fallback to local in-memory state
+    }
+    setDriveConnected(isGoogleDriveConnected());
   }, []);
+
+  const handleManualRefresh = React.useCallback(async () => {
+    setIsRefreshing(true);
+    setLoadError(null);
+    try {
+      const { collection, getDocs } = await import("firebase/firestore");
+      const snap = await getDocs(collection(db, "applications"));
+      const fresh = snap.docs.map((d) =>
+        normalizeApplicationRecord({ ...d.data(), id: d.id })
+      );
+      setLocalApplications(fresh);
+      onRefresh();
+    } catch (err: any) {
+      setLoadError(formatErrorMessage(err, "Unable to load applications from database."));
+    } finally {
+      setIsRefreshing(false);
+    }
+  }, [onRefresh]);
+
+  React.useEffect(() => {
+    const unsub = subscribeToCollection<PlatoonApplication>("applications", (items) => {
+      if (Array.isArray(items)) {
+        setLocalApplications(items.map(normalizeApplicationRecord));
+      }
+    });
+    // Also perform a direct fetch if prop arrived empty so newly opened admin tab always reflects live DB
+    if (!applications || applications.length === 0) {
+      handleManualRefresh();
+    }
+    return () => unsub();
+  }, []);
+
+  React.useEffect(() => {
+    checkDriveHealth();
+    window.addEventListener("focus", checkDriveHealth);
+    return () => window.removeEventListener("focus", checkDriveHealth);
+  }, [checkDriveHealth]);
 
   const handleConnectDrive = async () => {
     setConnectingDrive(true);
@@ -132,6 +277,12 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
   // Toasts & Confirmation dialog
   const [toasts, setToasts] = React.useState<ToastMessage[]>([]);
   const [confirmDialog, setConfirmDialog] = React.useState<ConfirmConfig | null>(null);
+  const [confirmBusy, setConfirmBusy] = React.useState(false);
+  const [batchProgress, setBatchProgress] = React.useState<{
+    label: string;
+    done: number;
+    total: number;
+  } | null>(null);
 
   const showToast = (message: string, type: "success" | "error" | "info" = "success") => {
     const id = generateId("tst");
@@ -156,10 +307,14 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
         const memberId = approvedCadetId.trim().toUpperCase();
         assignedCadetId = memberId;
 
-        const { collection, query, where, getDocs } = await import("firebase/firestore");
+        const { collection, doc, getDoc, query, where, getDocs } = await import("firebase/firestore");
         const { db } = await import("../../firebase");
 
-        // 1. Prevent duplicate IDs
+        // 1. Prevent duplicate IDs (check both document ID and id field)
+        const existingDoc = await getDoc(doc(db, "cadets", memberId));
+        if (existingDoc.exists()) {
+          throw new Error(`A cadet profile with Cadet ID "${memberId}" is already registered in the platoon roster.`);
+        }
         const idQuery = query(collection(db, "cadets"), where("id", "==", memberId));
         const idSnap = await getDocs(idQuery);
         if (!idSnap.empty) {
@@ -167,7 +322,7 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
         }
 
         // 2. Prevent duplicate emails
-        const emailClean = app.email.toLowerCase().trim();
+        const emailClean = String(app.email || "").toLowerCase().trim();
         if (emailClean) {
           const emailQuery = query(collection(db, "cadets"), where("email", "==", emailClean));
           const emailSnap = await getDocs(emailQuery);
@@ -177,7 +332,7 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
         }
 
         // 3. Prevent duplicate phone contact numbers
-        const phoneClean = app.phone.trim();
+        const phoneClean = String(app.phone || "").trim();
         if (phoneClean) {
           const phoneQuery = query(collection(db, "cadets"), where("phone", "==", phoneClean));
           const phoneSnap = await getDocs(phoneQuery);
@@ -207,19 +362,19 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
           folderDisplayName = "Alumni";
         } else if (
           rank === BNCCRank.PLATOON_UNDER_OFFICER ||
-          (app.highestRank && app.highestRank.includes("PUO"))
+          (app.highestRank && String(app.highestRank).includes("PUO"))
         ) {
           folderCategory = "puo";
           folderDisplayName = "PUO";
         }
 
         // Auto upload photo to related Google Drive folder with Cadet ID & Name
-        finalPhotoUrl = app.photoUrl || "";
+        finalPhotoUrl = String(app.photoUrl || "");
         driveUploadNote = "";
 
-        if (finalPhotoUrl) {
+        if (finalPhotoUrl && !finalPhotoUrl.includes("googleusercontent.com") && !finalPhotoUrl.includes("drive.google.com")) {
           try {
-            const cleanName = (app.fullName || "cadet").replace(/[^a-zA-Z0-9_-]/g, "_");
+            const cleanName = String(app.fullName || "cadet").replace(/[^a-zA-Z0-9_-]/g, "_");
             const cleanId = memberId.replace(/[^a-zA-Z0-9_-]/g, "_");
             const targetFilename = `${cleanId}_${cleanName}.jpg`;
 
@@ -235,31 +390,32 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
           }
         }
 
+        const safeFullName = String(app.fullName || "Unnamed Cadet").trim();
         const newMember: Member = {
           id: memberId,
           userId: null,
-          fullName: app.fullName,
+          fullName: safeFullName,
           photoUrl: finalPhotoUrl,
           rank: rank,
-          department: app.department,
-          session: app.session,
+          department: String(app.department || "").trim(),
+          session: String(app.session || "").trim(),
           joiningYear: Number(app.joiningYear || new Date().getFullYear()),
           graduationYear: app.graduationYear ? Number(app.graduationYear) : null,
-          bloodGroup: app.bloodGroup || "O+",
-          phone: app.phone,
-          email: app.email.toLowerCase().trim(),
-          biography: app.pastAchievements || "No biography provided.",
+          bloodGroup: String(app.bloodGroup || "O+"),
+          phone: phoneClean,
+          email: emailClean,
+          biography: String(app.pastAchievements || "No biography provided."),
           status: memberStatus,
           verified: true,
-          address: app.address || "",
-          currentProfession: app.currentProfession || "",
-          currentOrganization: app.currentOrganization || "",
-          currentCity: app.currentCity || "",
+          address: String(app.address || ""),
+          currentProfession: String(app.currentProfession || ""),
+          currentOrganization: String(app.currentOrganization || ""),
+          currentCity: String(app.currentCity || ""),
           cadetIdImage: "",
-          attachmentUrl: app.attachmentUrl || "",
-          attachmentName: app.attachmentName || "",
-          attachmentSize: app.attachmentSize || 0,
-          attachmentType: app.attachmentType || "",
+          attachmentUrl: String(app.attachmentUrl || ""),
+          attachmentName: String(app.attachmentName || ""),
+          attachmentSize: Number(app.attachmentSize || 0),
+          attachmentType: String(app.attachmentType || ""),
           applicationId: appId,
         };
 
@@ -272,14 +428,15 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
             const cpId = generateId("cp");
             await createDocument("campParticipants", {
               id: cpId,
-              campId: cp.campId,
+              campId: String(cp.campId || generateId("camp")),
+              campName: String(cp.campName || "Battalion Camp"),
               memberId: memberId,
-              role: cp.role || "Participant",
-              awards: cp.achievements || "",
+              role: String(cp.role || "Participant"),
+              awards: String(cp.achievements || ""),
               remarks: "Registered during platoon admission application"
             }, cpId);
 
-            if (cp.achievements && cp.achievements.trim()) {
+            if (cp.achievements && String(cp.achievements).trim()) {
               const achId = generateId("ach");
               const recipientName = `${newMember.rank || 'Cadet'} ${newMember.fullName}`.trim();
               await createDocument("achievements", {
@@ -288,18 +445,18 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
                 recipientId: memberId,
                 cadetId: memberId,
                 recipient: recipientName,
-                title: cp.achievements.trim(),
-                description: `Earned award "${cp.achievements.trim()}" at ${cp.campName || "Battalion Camp"} as ${cp.role || "Participant"}.`,
+                title: String(cp.achievements).trim(),
+                description: `Earned award "${String(cp.achievements).trim()}" at ${cp.campName || "Battalion Camp"} as ${cp.role || "Participant"}.`,
                 date: new Date().toISOString().split("T")[0],
                 category: "Camp Honor",
-                issuedBy: cp.campName || "3 Ramna Battalion Command",
-                campName: cp.campName || "Battalion Camp"
+                issuedBy: String(cp.campName || "3 Ramna Battalion Command"),
+                campName: String(cp.campName || "Battalion Camp")
               }, achId);
             }
           }
         }
 
-        if (app.pastAchievements && app.pastAchievements.trim()) {
+        if (app.pastAchievements && String(app.pastAchievements).trim()) {
           const achId = generateId("ach");
           const recipientName = `${newMember.rank || 'Cadet'} ${newMember.fullName}`.trim();
           await createDocument("achievements", {
@@ -308,7 +465,7 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
             recipientId: memberId,
             cadetId: memberId,
             recipient: recipientName,
-            title: app.pastAchievements.trim(),
+            title: String(app.pastAchievements).trim(),
             description: "Historical achievement submitted during platoon application.",
             date: app.joiningYear ? `${app.joiningYear}-01-01` : new Date().toISOString().split("T")[0],
             category: "Past Honor",
@@ -330,6 +487,16 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
           ...(finalPhotoUrl ? { photoUrl: finalPhotoUrl } : {}) 
         } : a))
       );
+      setDetailedApp((prev) =>
+        prev && prev.id === appId
+          ? {
+              ...prev,
+              status,
+              ...(assignedCadetId ? { cadetId: assignedCadetId, linkedCadetId: assignedCadetId } : {}),
+              ...(finalPhotoUrl ? { photoUrl: finalPhotoUrl } : {}),
+            }
+          : prev
+      );
       showToast(
         `Application successfully ${status}! ${driveUploadNote ? " " + driveUploadNote : ""}`, 
         "success"
@@ -337,7 +504,7 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
       setSelectedIds((prev) => prev.filter((id) => id !== appId));
       onRefresh();
     } catch (err: any) {
-      showToast(err.message, "error");
+      showToast(formatErrorMessage(err, "Failed to process application."), "error");
     } finally {
       setProcessingId(null);
     }
@@ -374,7 +541,7 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
           setSelectedIds((prev) => prev.filter((id) => id !== appId));
           onRefresh();
         } catch (err: any) {
-          showToast(err.message || "Failed to restore application.", "error");
+          showToast(formatErrorMessage(err, "Failed to restore application."), "error");
         } finally {
           setProcessingId(null);
         }
@@ -394,11 +561,15 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
       message: `Are you sure you want to restore ${rejectedSelectedIds.length} rejected application(s) back to Pending status?`,
       confirmLabel: `RESTORE ${rejectedSelectedIds.length} APPLICATION(S)`,
       onConfirm: async () => {
+        setConfirmBusy(true);
+        setBatchProgress({ label: "Restoring", done: 0, total: rejectedSelectedIds.length });
         try {
           let count = 0;
-          for (const id of rejectedSelectedIds) {
+          for (let i = 0; i < rejectedSelectedIds.length; i++) {
+            const id = rejectedSelectedIds[i];
             await updateDocument("applications", id, { status: "Pending" });
             count++;
+            setBatchProgress({ label: "Restoring", done: i + 1, total: rejectedSelectedIds.length });
           }
           setLocalApplications((prev) =>
             prev.map((a) =>
@@ -409,9 +580,12 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
           setSelectedIds([]);
           onRefresh();
         } catch (err: any) {
-          showToast(err.message || "Failed to restore selected applications.", "error");
+          showToast(formatErrorMessage(err, "Failed to restore selected applications."), "error");
+        } finally {
+          setBatchProgress(null);
+          setConfirmBusy(false);
+          setConfirmDialog(null);
         }
-        setConfirmDialog(null);
       }
     });
   };
@@ -422,14 +596,14 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
       const duplicatedData = {
         ...app,
         id,
-        fullName: `${app.fullName} (Copy)`,
+        fullName: `${app.fullName || "Applicant"} (Copy)`,
         submittedAt: new Date().toISOString(),
       };
       await createDocument("applications", duplicatedData, id);
-      showToast(`Duplicated admission file for "${app.fullName}"`, "success");
+      showToast(`Duplicated admission file for "${app.fullName || id}"`, "success");
       onRefresh();
     } catch (err: any) {
-      showToast(err.message, "error");
+      showToast(formatErrorMessage(err, "Failed to duplicate application."), "error");
     }
   };
 
@@ -439,22 +613,30 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
       title: "Bulk Reject Applications",
       message: `Warning: You are about to reject all ${selectedIds.length} selected applications. Proceed?`,
       onConfirm: async () => {
+        const idsToReject = [...selectedIds];
+        setConfirmBusy(true);
+        setBatchProgress({ label: "Rejecting", done: 0, total: idsToReject.length });
         try {
           let count = 0;
-          for (const id of selectedIds) {
+          for (let i = 0; i < idsToReject.length; i++) {
+            const id = idsToReject[i];
             await updateDocument("applications", id, { status: "Rejected" });
             count++;
+            setBatchProgress({ label: "Rejecting", done: i + 1, total: idsToReject.length });
           }
           setLocalApplications((prev) =>
-            prev.map((a) => (selectedIds.includes(a.id) ? { ...a, status: "Rejected" } : a))
+            prev.map((a) => (idsToReject.includes(a.id) ? { ...a, status: "Rejected" } : a))
           );
           showToast(`Successfully rejected ${count} applications`, "success");
           setSelectedIds([]);
           onRefresh();
         } catch (err: any) {
-          showToast(err.message, "error");
+          showToast(formatErrorMessage(err, "Failed to reject selected applications."), "error");
+        } finally {
+          setBatchProgress(null);
+          setConfirmBusy(false);
+          setConfirmDialog(null);
         }
-        setConfirmDialog(null);
       }
     });
   };
@@ -466,6 +648,7 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
       message: `Are you sure you want to delete the admission record for "${name}" from the database? It will be moved to the Recycle Bin.`,
       confirmLabel: "DELETE RECORD",
       onConfirm: async () => {
+        setConfirmBusy(true);
         try {
           if (appToDel) {
             await softDeleteRecord(
@@ -484,9 +667,11 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
           showToast(`Application record for "${name}" deleted successfully.`, "success");
           onRefresh();
         } catch (err: any) {
-          showToast(err.message || "Failed to delete application.", "error");
+          showToast(formatErrorMessage(err, "Failed to delete application."), "error");
+        } finally {
+          setConfirmBusy(false);
+          setConfirmDialog(null);
         }
-        setConfirmDialog(null);
       }
     });
   };
@@ -498,15 +683,19 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
       message: `Warning: You are about to delete ${selectedIds.length} application(s) from the database. They will be moved to the Recycle Bin. Proceed?`,
       confirmLabel: `DELETE ${selectedIds.length} APPLICATIONS`,
       onConfirm: async () => {
+        const idsToDelete = [...selectedIds];
+        setConfirmBusy(true);
+        setBatchProgress({ label: "Deleting", done: 0, total: idsToDelete.length });
         try {
           let count = 0;
-          for (const id of selectedIds) {
+          for (let i = 0; i < idsToDelete.length; i++) {
+            const id = idsToDelete[i];
             const app = localApplications.find((a) => a.id === id);
             if (app) {
               await softDeleteRecord(
                 "applications",
                 id,
-                `Application: ${app.fullName}`,
+                `Application: ${app.fullName || id}`,
                 app,
                 auth.currentUser?.email || "admin@ugcbncc.org",
                 auth.currentUser?.uid || "admin"
@@ -515,15 +704,19 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
               await deleteDocument("applications", id);
             }
             count++;
+            setBatchProgress({ label: "Deleting", done: i + 1, total: idsToDelete.length });
           }
-          setLocalApplications((prev) => prev.filter((a) => !selectedIds.includes(a.id)));
+          setLocalApplications((prev) => prev.filter((a) => !idsToDelete.includes(a.id)));
           showToast(`Successfully deleted ${count} application(s).`, "success");
           setSelectedIds([]);
           onRefresh();
         } catch (err: any) {
-          showToast(err.message || "Failed to delete selected applications.", "error");
+          showToast(formatErrorMessage(err, "Failed to delete selected applications."), "error");
+        } finally {
+          setBatchProgress(null);
+          setConfirmBusy(false);
+          setConfirmDialog(null);
         }
-        setConfirmDialog(null);
       }
     });
   };
@@ -599,7 +792,7 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
           app.campHistory || "",
           app.campsParticipation ? app.campsParticipation.length : 0,
           campDetails,
-          new Date(app.submittedAt).toISOString(),
+          toIsoDateString(app.submittedAt) || "",
           app.status,
           app.attachmentUrl || "",
           app.attachmentName || "",
@@ -696,21 +889,21 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
   // Filter & Search
   const filteredApps = localApplications.filter((app) => {
     const s = searchTerm.toLowerCase();
-    const matchesSearch = 
-      app.fullName.toLowerCase().includes(s) ||
-      app.email.toLowerCase().includes(s) ||
-      app.phone.toLowerCase().includes(s) ||
-      app.session.toLowerCase().includes(s) ||
-      app.department.toLowerCase().includes(s) ||
-      app.id.toLowerCase().includes(s);
+    const matchesSearch =
+      String(app.fullName || "").toLowerCase().includes(s) ||
+      String(app.email || "").toLowerCase().includes(s) ||
+      String(app.phone || "").toLowerCase().includes(s) ||
+      String(app.session || "").toLowerCase().includes(s) ||
+      String(app.department || "").toLowerCase().includes(s) ||
+      String(app.id || "").toLowerCase().includes(s);
 
     if (!matchesSearch) return false;
 
-    if (statusFilter !== "All" && app.status !== statusFilter) {
+    if (statusFilter !== "All" && normalizeApplicationStatus(app.status) !== statusFilter) {
       return false;
     }
 
-    if (typeFilter !== "All" && app.type !== typeFilter) {
+    if (typeFilter !== "All" && String(app.type || "") !== typeFilter) {
       return false;
     }
 
@@ -721,10 +914,10 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
   const sortedApps = [...filteredApps].sort((a, b) => {
     let comp = 0;
     if (sortBy === "fullName") {
-      comp = a.fullName.localeCompare(b.fullName);
+      comp = String(a.fullName || "").localeCompare(String(b.fullName || ""));
     } else {
-      const dateA = a.submittedAt || "";
-      const dateB = b.submittedAt || "";
+      const dateA = toIsoDateString(a.submittedAt);
+      const dateB = toIsoDateString(b.submittedAt);
       comp = dateA.localeCompare(dateB);
     }
     return sortOrder === "asc" ? comp : -comp;
@@ -750,7 +943,9 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
     }
   };
 
-  const pendingAppsCount = localApplications.filter((a) => a.status === "Pending").length;
+  const pendingAppsCount = localApplications.filter((a) => normalizeApplicationStatus(a.status) === "Pending").length;
+  const approvedAppsCount = localApplications.filter((a) => normalizeApplicationStatus(a.status) === "Approved").length;
+  const rejectedAppsCount = localApplications.filter((a) => normalizeApplicationStatus(a.status) === "Rejected").length;
 
   return (
     <div id="admissions-inbox-panel" className="space-y-6 text-xs relative">
@@ -780,10 +975,10 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
 
       {/* Confirmation Overlay */}
       {confirmDialog && (
-        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs">
+        <div className="fixed inset-0 z-50 flex items-center justify-center bg-slate-950/60 backdrop-blur-xs p-4">
           <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-6 max-w-md w-full shadow-2xl space-y-4">
             <div className="flex items-center space-x-3 text-red-500">
-              <AlertTriangle className="h-5 w-5" />
+              <AlertTriangle className="h-5 w-5 shrink-0" />
               <h4 className="text-sm font-bold font-mono uppercase tracking-wider">{confirmDialog.title}</h4>
             </div>
             <p className="text-slate-600 dark:text-slate-300 text-[11px] leading-relaxed">
@@ -791,16 +986,23 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
             </p>
             <div className="flex justify-end gap-2.5 pt-2 font-mono">
               <button
+                disabled={confirmBusy}
                 onClick={() => setConfirmDialog(null)}
-                className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-750 text-slate-700 dark:text-slate-300 px-3.5 py-1.5 rounded text-[10px] font-bold uppercase cursor-pointer"
+                className="bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 text-slate-700 dark:text-slate-300 px-3.5 py-1.5 rounded text-[10px] font-bold uppercase cursor-pointer disabled:opacity-50"
               >
                 CANCEL
               </button>
               <button
+                disabled={confirmBusy}
                 onClick={confirmDialog.onConfirm}
-                className="bg-red-600 hover:bg-red-700 text-white px-4 py-1.5 rounded text-[10px] font-bold uppercase cursor-pointer"
+                className="bg-red-600 hover:bg-red-700 text-white px-4 py-1.5 rounded text-[10px] font-bold uppercase cursor-pointer disabled:opacity-50 flex items-center space-x-1.5"
               >
-                {confirmDialog.confirmLabel || "CONFIRM"}
+                {confirmBusy && <Loader2 className="h-3 w-3 animate-spin" />}
+                <span>
+                  {batchProgress
+                    ? `${batchProgress.label} ${batchProgress.done}/${batchProgress.total}...`
+                    : confirmDialog.confirmLabel || "CONFIRM"}
+                </span>
               </button>
             </div>
           </div>
@@ -808,21 +1010,31 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
       )}
 
       {/* Header section */}
-      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
+      <div className="bg-white dark:bg-slate-900 rounded-xl border border-slate-200 dark:border-slate-800 shadow-sm p-4 sm:p-5 flex flex-col sm:flex-row sm:items-center justify-between gap-4">
         <div>
           <h3 className="font-display font-black text-slate-900 dark:text-white text-xs uppercase tracking-wider flex items-center space-x-2">
-            <Shield className="h-4 w-4 text-emerald-500 animate-pulse" />
-            <span>Portal Admissions Inbox ({pendingAppsCount} Pending Requests)</span>
+            <Shield className="h-4 w-4 text-emerald-500 shrink-0" />
+            <span className="tabular-nums">Portal Admissions Inbox ({pendingAppsCount} Pending Requests)</span>
           </h3>
-          <p className="text-slate-400 text-[10px] font-sans mt-1 uppercase font-mono">
-            Review, approve, or reject digital enlistment dossiers submitted by prospective recruits or registering alumni.
+          <p className="text-slate-500 dark:text-slate-400 text-[10px] font-mono mt-1 uppercase">
+            Review, approve, or reject digital enlistment dossiers submitted by prospective recruits or alumni.
           </p>
         </div>
 
         <div className="flex flex-wrap items-center gap-2 shrink-0">
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            disabled={isRefreshing}
+            className="flex items-center space-x-1.5 bg-slate-100 hover:bg-slate-200 dark:bg-slate-800 dark:hover:bg-slate-700 border border-slate-200 dark:border-slate-700 text-slate-700 dark:text-slate-200 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold transition cursor-pointer whitespace-nowrap disabled:opacity-50"
+            title="Reload applications from Firestore"
+          >
+            <RefreshCw className={`h-3.5 w-3.5 ${isRefreshing ? "animate-spin" : ""}`} />
+            <span>{isRefreshing ? "Syncing..." : "Refresh"}</span>
+          </button>
           {/* Google Drive Status & Connect */}
           {driveConnected ? (
-            <div className="flex items-center space-x-1.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold">
+            <div className="flex items-center space-x-1.5 bg-emerald-500/10 border border-emerald-500/30 text-emerald-700 dark:text-emerald-400 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold whitespace-nowrap">
               <Cloud className="h-3.5 w-3.5 text-emerald-500 shrink-0" />
               <span>Drive: <span className="text-emerald-600 dark:text-emerald-300">Connected</span></span>
               <span className="hidden xl:inline text-[9px] text-emerald-600/70 font-normal ml-1">(&gt; UGC BNCC &gt; Public &gt; Profiles)</span>
@@ -832,7 +1044,7 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
               type="button"
               onClick={handleConnectDrive}
               disabled={connectingDrive}
-              className="flex items-center space-x-1.5 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-300 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold transition cursor-pointer"
+              className="flex items-center space-x-1.5 bg-amber-500/10 hover:bg-amber-500/20 border border-amber-500/40 text-amber-800 dark:text-amber-300 px-3 py-1.5 rounded-lg text-[10px] font-mono font-bold transition cursor-pointer whitespace-nowrap"
               title="Connect Google Drive so approved cadet photos sync directly into Google Drive"
             >
               {connectingDrive ? (
@@ -848,7 +1060,8 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
             <>
               <button
                 onClick={handleBulkDelete}
-                className="bg-rose-600 hover:bg-rose-700 text-white font-mono font-bold uppercase py-1.5 px-3 rounded text-[10px] flex items-center space-x-1.5 cursor-pointer transition-colors shadow-sm"
+                disabled={confirmBusy}
+                className="bg-rose-600 hover:bg-rose-700 text-white font-mono font-bold uppercase py-1.5 px-3 rounded text-[10px] flex items-center space-x-1.5 cursor-pointer transition-colors shadow-sm whitespace-nowrap tabular-nums disabled:opacity-50"
                 title="Delete selected applications and move to Recycle Bin"
               >
                 <Trash2 className="h-3.5 w-3.5" />
@@ -857,17 +1070,18 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
 
               <button
                 onClick={exportSelectedApplications}
-                className="bg-amber-600 hover:bg-amber-700 text-white font-mono font-bold uppercase py-1.5 px-3 rounded text-[10px] flex items-center space-x-1.5 cursor-pointer transition-colors shadow-sm"
+                className="bg-amber-500 hover:bg-amber-400 text-slate-950 font-mono font-bold uppercase py-1.5 px-3 rounded text-[10px] flex items-center space-x-1.5 cursor-pointer transition-colors shadow-sm whitespace-nowrap tabular-nums"
                 title="Export only selected applications data to Excel/CSV"
               >
                 <CheckSquare className="h-3.5 w-3.5" />
-                <span>Export Selected Data ({selectedIds.length})</span>
+                <span>Export Selected ({selectedIds.length})</span>
               </button>
 
               {localApplications.some((a) => selectedIds.includes(a.id) && a.status === "Pending") && (
                 <button
                   onClick={handleBulkReject}
-                  className="bg-slate-700 hover:bg-slate-800 text-white font-mono font-bold uppercase py-1.5 px-3 rounded text-[10px] flex items-center space-x-1 cursor-pointer transition-colors"
+                  disabled={confirmBusy}
+                  className="bg-slate-700 hover:bg-slate-800 text-white font-mono font-bold uppercase py-1.5 px-3 rounded text-[10px] flex items-center space-x-1 cursor-pointer transition-colors whitespace-nowrap disabled:opacity-50"
                 >
                   <XCircle className="h-3.5 w-3.5" />
                   <span>Bulk Reject</span>
@@ -877,7 +1091,8 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
               {localApplications.some((a) => selectedIds.includes(a.id) && a.status === "Rejected") && (
                 <button
                   onClick={handleBulkRestore}
-                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-mono font-bold uppercase py-1.5 px-3 rounded text-[10px] flex items-center space-x-1.5 cursor-pointer transition-colors shadow-sm"
+                  disabled={confirmBusy}
+                  className="bg-emerald-600 hover:bg-emerald-700 text-white font-mono font-bold uppercase py-1.5 px-3 rounded text-[10px] flex items-center space-x-1.5 cursor-pointer transition-colors shadow-sm whitespace-nowrap disabled:opacity-50"
                   title="Restore selected rejected applications back to Pending"
                 >
                   <RotateCcw className="h-3.5 w-3.5" />
@@ -888,35 +1103,35 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
           )}
 
           {/* Export Menu Dropdown / Buttons */}
-          <div className="flex items-center space-x-1.5 bg-slate-50 dark:bg-slate-850 p-1 rounded-lg border border-slate-200 dark:border-slate-800">
-            <span className="font-mono text-slate-400 text-[9px] uppercase pl-1.5 flex items-center space-x-1">
+          <div className="flex flex-wrap items-center gap-1.5 bg-slate-50 dark:bg-slate-950 p-1 rounded-lg border border-slate-200 dark:border-slate-800">
+            <span className="font-mono text-slate-500 dark:text-slate-400 text-[9px] uppercase pl-1.5 flex items-center space-x-1 whitespace-nowrap">
               <Download className="h-3 w-3" />
               <span>Export:</span>
             </span>
             <button
               onClick={() => exportToExcel("All")}
-              className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-mono font-bold uppercase rounded text-[9px] cursor-pointer transition-colors"
+              className="px-2 py-1 bg-emerald-600 hover:bg-emerald-700 text-white font-mono font-bold uppercase rounded text-[9px] cursor-pointer transition-colors whitespace-nowrap"
               title="Export all applications to Excel/CSV"
             >
               All
             </button>
             <button
               onClick={() => exportToExcel("Approved")}
-              className="px-2 py-1 bg-teal-600 hover:bg-teal-700 text-white font-mono font-bold uppercase rounded text-[9px] cursor-pointer transition-colors"
+              className="px-2 py-1 bg-teal-600 hover:bg-teal-700 text-white font-mono font-bold uppercase rounded text-[9px] cursor-pointer transition-colors whitespace-nowrap"
               title="Export approved/enlisted applications to Excel/CSV"
             >
               Approved
             </button>
             <button
               onClick={() => exportToExcel("Pending")}
-              className="px-2 py-1 bg-amber-600 hover:bg-amber-700 text-white font-mono font-bold uppercase rounded text-[9px] cursor-pointer transition-colors"
+              className="px-2 py-1 bg-amber-500 hover:bg-amber-400 text-slate-950 font-mono font-bold uppercase rounded text-[9px] cursor-pointer transition-colors whitespace-nowrap"
               title="Export pending applications to Excel/CSV"
             >
               Pending
             </button>
             <button
               onClick={() => exportToExcel("Rejected")}
-              className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white font-mono font-bold uppercase rounded text-[9px] cursor-pointer transition-colors"
+              className="px-2 py-1 bg-rose-600 hover:bg-rose-700 text-white font-mono font-bold uppercase rounded text-[9px] cursor-pointer transition-colors whitespace-nowrap"
               title="Export rejected applications to Excel/CSV"
             >
               Rejected
@@ -925,8 +1140,57 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
         </div>
       </div>
 
+      {/* Load error alert if Firestore query failed */}
+      {loadError && (
+        <div className="bg-rose-50 dark:bg-rose-950/30 border border-rose-200 dark:border-rose-900/50 rounded-xl p-4 flex flex-col sm:flex-row sm:items-center justify-between gap-3">
+          <div className="flex items-start space-x-2.5 text-rose-700 dark:text-rose-300 text-[11px] font-mono">
+            <AlertTriangle className="h-4 w-4 shrink-0 mt-0.5" />
+            <span>{loadError}</span>
+          </div>
+          <button
+            type="button"
+            onClick={handleManualRefresh}
+            className="px-3 py-1.5 bg-rose-600 hover:bg-rose-700 text-white rounded text-[10px] font-mono font-bold uppercase cursor-pointer self-start sm:self-auto whitespace-nowrap"
+          >
+            Retry Load
+          </button>
+        </div>
+      )}
+
       {/* Controls Bar */}
       <div className="bg-white dark:bg-slate-900 border border-slate-200 dark:border-slate-800 rounded-xl p-4 space-y-3 shadow-sm">
+        {/* Status Quick-Tabs */}
+        <div className="flex flex-wrap items-center gap-2 pb-1 border-b border-slate-100 dark:border-slate-800">
+          {[
+            { id: "Pending", label: "Pending", count: pendingAppsCount },
+            { id: "Approved", label: "Approved", count: approvedAppsCount },
+            { id: "Rejected", label: "Rejected", count: rejectedAppsCount },
+            { id: "All", label: "All", count: localApplications.length },
+          ].map((tab) => {
+            const active = statusFilter === tab.id;
+            return (
+              <button
+                key={tab.id}
+                type="button"
+                onClick={() => setStatusFilter(tab.id)}
+                className={`px-3 py-1.5 rounded-lg font-mono text-[10px] font-bold uppercase tracking-wider flex items-center space-x-1.5 border transition-colors cursor-pointer whitespace-nowrap tabular-nums ${
+                  active
+                    ? "bg-amber-500 text-slate-950 border-amber-500 shadow-xs"
+                    : "bg-slate-50 dark:bg-slate-950 text-slate-600 dark:text-slate-300 border-slate-200 dark:border-slate-800 hover:border-amber-500/40"
+                }`}
+              >
+                <span>{tab.label}</span>
+                <span
+                  className={`px-1.5 py-0.2 rounded text-[9px] ${
+                    active ? "bg-slate-950/15 text-slate-950" : "bg-slate-200/70 dark:bg-slate-800 text-slate-700 dark:text-slate-300"
+                  }`}
+                >
+                  {tab.count}
+                </span>
+              </button>
+            );
+          })}
+        </div>
         <div className="flex flex-col md:flex-row md:items-center justify-between gap-3">
           {/* Search bar */}
           <div className="relative flex-1">
@@ -1118,7 +1382,7 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
 
                     <div className="text-[10px] font-mono text-slate-400 flex items-center space-x-1 shrink-0">
                       <Clock className="h-3 w-3" />
-                      <span>{app.submittedAt ? new Date(app.submittedAt).toLocaleDateString() : "N/A"}</span>
+                      <span>{formatDateDisplay(app.submittedAt)}</span>
                     </div>
                   </div>
 
@@ -1447,7 +1711,7 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
                       {driveConnected ? (
                         <span className="text-emerald-600 dark:text-emerald-400 flex items-center space-x-1">
                           <Cloud className="h-3 w-3 shrink-0" />
-                          <span className="truncate">Syncs as: {cadetIdInput.trim() || "ID"}_{approvingApp.fullName.replace(/[^a-zA-Z0-9_-]/g, "_")}.jpg</span>
+                          <span className="truncate">Syncs as: {cadetIdInput.trim() || "ID"}_{String(approvingApp.fullName || "cadet").replace(/[^a-zA-Z0-9_-]/g, "_")}.jpg</span>
                         </span>
                       ) : (
                         <span className="text-amber-600 dark:text-amber-400 flex items-center space-x-1">
@@ -1490,9 +1754,9 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
                   setCadetIdInput("");
                   await handleProcess(appId, "Approved", cleanedId);
                 }}
-                className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-mono font-bold uppercase py-2 rounded text-[10px] cursor-pointer text-center animate-pulse"
+                className="flex-1 bg-emerald-600 hover:bg-emerald-700 text-white font-mono font-bold uppercase py-2 rounded text-[10px] cursor-pointer text-center whitespace-nowrap"
               >
-                Approve & Transmit
+                Approve &amp; Transmit
               </button>
             </div>
           </div>
@@ -1575,7 +1839,7 @@ export default function AdmissionsInbox({ applications, onRefresh }: AdmissionsI
                     Applicant Dossier Ledger
                   </h3>
                   <p className="text-[10px] font-mono text-slate-400">
-                    ID: {detailedApp.id} • Submitted: {new Date(detailedApp.submittedAt).toLocaleString()}
+                    ID: {detailedApp.id} • Submitted: {formatDateDisplay(detailedApp.submittedAt, true)}
                   </p>
                 </div>
               </div>

@@ -22,6 +22,7 @@ import {
 import { subscribeToCollection } from "../firebaseService";
 import { GalleryItem, User } from "../types";
 import { validateImageFile } from "../utils/fileValidation";
+import { apiUrl, parseApiJson } from "../utils/apiClient";
 import ImageDetailsModal from "./ImageDetailsModal";
 import SEO from "./SEO";
 
@@ -196,13 +197,12 @@ export default function Gallery({ currentUser }: GalleryProps) {
     setLoadingCaptcha(true);
     setCaptchaAnswer("");
     try {
-      const res = await fetch("/api/gallery/captcha", { cache: "no-store" });
-      if (!res.ok) throw new Error("Failed to load verification challenge.");
-      const data = await res.json();
+      const res = await fetch(apiUrl("/api/gallery/captcha"), { cache: "no-store" });
+      const data = await parseApiJson<any>(res, "Failed to load verification challenge.");
       setCaptchaToken(data.token || "");
       setCaptchaQuestion(data.question || "");
-    } catch {
-      setCaptchaQuestion("Unable to load security check. Click refresh.");
+    } catch (err: any) {
+      setCaptchaQuestion(err?.message || "Unable to load security check. Click refresh.");
       setCaptchaToken("");
     } finally {
       setLoadingCaptcha(false);
@@ -437,16 +437,17 @@ export default function Gallery({ currentUser }: GalleryProps) {
       formData.append("captchaAnswer", captchaAnswer.trim());
       formData.append("website", honeypotWebsite);
 
-      const res = await fetch("/api/gallery/guest-submit", {
+      const res = await fetch(apiUrl("/api/gallery/guest-submit"), {
         method: "POST",
         body: formData,
       });
 
-      const payload = await res.json().catch(() => ({}));
-      if (!res.ok) {
-        // Refresh CAPTCHA after an unsuccessful check so nonces stay valid
+      let payload: any;
+      try {
+        payload = await parseApiJson<any>(res, `Submission failed (HTTP ${res.status})`);
+      } catch (err) {
         fetchCaptchaChallenge();
-        throw new Error(payload.error || `Submission failed (HTTP ${res.status})`);
+        throw err;
       }
 
       selectedFilesRef.current.forEach((item) => {

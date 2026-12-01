@@ -57,7 +57,12 @@ export async function softDeleteRecord(
     await setDoc(doc(db, "trash", trashId), trashItem);
 
     // 2. Delete original document and sync local cache/shared subscriptions
-    await deleteDocument(collectionName, recordId);
+    try {
+      await deleteDocument(collectionName, recordId);
+    } catch (deleteErr) {
+      await deleteDoc(doc(db, "trash", trashId)).catch(() => {});
+      throw deleteErr;
+    }
 
     // 3. If deleting a cadet/member, soft-delete all related achievements and linked application records
     if (collectionName === "cadets" || collectionName === "members") {
@@ -77,8 +82,8 @@ export async function softDeleteRecord(
 
     return trashId;
   } catch (error) {
-    console.warn("[RecycleBin] Soft-delete warning, performing direct deletion:", error);
-    await deleteDocument(collectionName, recordId);
+    console.warn("[RecycleBin] Soft-delete failed:", error);
+    throw error;
   }
 }
 

@@ -198,8 +198,8 @@ const Header = React.memo(function Header({
       {/* Top Gold & Green Military Accent Line */}
       <div className="h-1 bg-gradient-to-r from-[#FFB400] via-[#3D5A40] to-[#FFB400] w-full" />
 
-      <div className="max-w-[1536px] mx-auto px-2 sm:px-4 xl:px-6 2xl:px-8">
-        <div className="flex flex-nowrap items-center justify-between h-20 gap-1.5 sm:gap-2 xl:gap-4 2xl:gap-6 w-full">
+      <div className="max-w-[1536px] mx-auto px-2.5 sm:px-4 xl:px-6 2xl:px-8">
+        <div className="flex flex-nowrap items-center justify-between h-16 sm:h-20 gap-1.5 sm:gap-2 xl:gap-4 2xl:gap-6 w-full">
           
           {/* LEFT: Official BNCC Logo & Title (flex-shrink-0) */}
           <Link
@@ -488,7 +488,7 @@ const Header = React.memo(function Header({
                     end={item.path === "/"}
                     onClick={() => handleNavLinkClick(item.path)}
                     className={({ isActive }) =>
-                      `block w-full text-center px-3 py-2.5 rounded-lg text-xs font-bold transition-all ${
+                      `block w-full text-center px-3 py-2.5 rounded-lg text-xs font-bold transition-all whitespace-nowrap ${
                         isActive 
                           ? "text-[#FFB400] bg-[#0E1A2B] border border-amber-500/40 shadow-inner" 
                           : "text-slate-300 hover:text-white bg-slate-900/50 border border-slate-800"

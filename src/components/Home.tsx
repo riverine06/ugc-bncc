@@ -1516,7 +1516,7 @@ const Home = React.memo(function Home({
           <div className="relative z-10 flex-1 p-5 sm:p-6 space-y-4 max-h-[460px] overflow-y-auto scrollbar-thin scrollbar-thumb-slate-700/60 hover:scrollbar-thumb-amber-500/50">
             {pinnedNotices.length === 0 ? (
               <div className="py-8 px-4 flex flex-col items-center justify-center rounded-xl border border-dashed border-slate-800 text-slate-500 italic text-xs text-center space-y-2">
-                <Bell className="h-7 w-7 text-slate-700 mb-1 stroke-1" />
+                <Bell className="h-7 w-7 text-slate-500 mb-1 stroke-1" />
                 <span>No pinned directives currently on active dispatch.</span>
                 <button
                   onClick={() => onChangeTab("notices")}

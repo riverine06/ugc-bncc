@@ -9,6 +9,7 @@ import {
   IdTokenResult
 } from "firebase/auth";
 import { UserRole } from "../types";
+import { apiUrl } from "../utils/apiClient";
 
 /**
  * Authorized bootstrap admin emails.
@@ -187,7 +188,7 @@ async function syncDriveTokenToServer(token: string): Promise<void> {
     if (!AUTHORIZED_ADMIN_EMAILS.includes(emailLower)) return;
 
     const idToken = await currentUser.getIdToken();
-    await fetch("/api/drive/session-token", {
+    await fetch(apiUrl("/api/drive/session-token"), {
       method: "POST",
       headers: {
         "Content-Type": "application/json",

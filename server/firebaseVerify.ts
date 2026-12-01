@@ -19,14 +19,19 @@ export const FIRESTORE_DATABASE_ID =
 
 function loadFirebaseProjectId(): string {
   if (process.env.FIREBASE_PROJECT_ID) return process.env.FIREBASE_PROJECT_ID;
-  try {
-    const configPath = path.resolve(__dirname, "..", "firebase-applet-config.json");
-    if (fs.existsSync(configPath)) {
-      const parsed = JSON.parse(fs.readFileSync(configPath, "utf-8"));
-      if (parsed?.projectId) return parsed.projectId;
+  const candidates = [
+    path.resolve(__dirname, "firebase-applet-config.json"),
+    path.resolve(__dirname, "..", "firebase-applet-config.json"),
+  ];
+  for (const configPath of candidates) {
+    try {
+      if (fs.existsSync(configPath)) {
+        const parsed = JSON.parse(fs.readFileSync(configPath, "utf-8"));
+        if (parsed?.projectId) return parsed.projectId;
+      }
+    } catch {
+      // try next candidate
     }
-  } catch {
-    // fallback below
   }
   return "gen-lang-client-0233535895";
 }

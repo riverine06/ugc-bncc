@@ -195,29 +195,29 @@ export default function Recruitment() {
       payload.graduationYear = Number(formData.graduationYear);
     }
 
-    // Process Camp Participation Selection for Cadet & Alumni forms
-    if (formType === "cadet" || formType === "alumni") {
-      const campList: ApplicationCampParticipation[] = Object.values(selectedCamps);
-      for (const c of campList) {
-        if (!c.role || !c.role.trim()) {
-          throw new Error(`Please specify your role for the selected camp: "${c.campName}".`);
-        }
-      }
-      if (campList.length > 0) {
-        payload.campsParticipation = campList;
-        const campSummary = campList
-          .map((c) => `${c.campName} (Role: ${c.role}${c.achievements ? `, Award: ${c.achievements}` : ""})`)
-          .join("; ");
-        if (formData.campHistory) {
-          payload.campHistory = `${formData.campHistory}\n[Registered Camps]: ${campSummary}`;
-        } else {
-          payload.campHistory = campSummary;
-        }
-      }
-    }
-
     try {
       setError(null);
+
+      // Process Camp Participation Selection for Cadet & Alumni forms
+      if (formType === "cadet" || formType === "alumni") {
+        const campList: ApplicationCampParticipation[] = Object.values(selectedCamps);
+        for (const c of campList) {
+          if (!c.role || !c.role.trim()) {
+            throw new Error(`Please specify your role for the selected camp: "${c.campName}".`);
+          }
+        }
+        if (campList.length > 0) {
+          payload.campsParticipation = campList;
+          const campSummary = campList
+            .map((c) => `${c.campName} (Role: ${c.role}${c.achievements ? `, Award: ${c.achievements}` : ""})`)
+            .join("; ");
+          if (formData.campHistory) {
+            payload.campHistory = `${formData.campHistory}\n[Registered Camps]: ${campSummary}`;
+          } else {
+            payload.campHistory = campSummary;
+          }
+        }
+      }
 
       // 1. Mandatory client-side field validation
       if (!fullNameClean) {

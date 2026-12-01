@@ -81,54 +81,8 @@ html, body {
     color: #F8FAFC;
   }
 
-  .dark .bg-slate-950 {
-    background-color: #07111D !important;
-  }
-
-  .dark .bg-slate-900 {
-    background-color: #0E1A2B !important;
-  }
-
-  .dark .bg-slate-800,
-  .dark .bg-slate-850 {
-    background-color: #142238 !important;
-  }
-
-  .dark .bg-white {
-    background-color: #142238 !important;
-    color: #F8FAFC !important;
-    border-color: #2D3F5E !important;
-  }
-
-  .dark .bg-slate-50 {
-    background-color: #07111D !important;
-  }
-
-  .dark .bg-slate-100 {
-    background-color: #0E1A2B !important;
-  }
-
-  .dark .bg-army-50 {
-    background-color: #0d1e14 !important;
-    border-color: #1e3b28 !important;
-  }
-
-  .dark .bg-army-100 {
-    background-color: #0d1e14 !important;
-    border-color: #1e3b28 !important;
-  }
-
-  .dark .bg-amber-50 {
-    background-color: #1e1a0b !important;
-  }
-
-  .dark .bg-amber-100 {
-    background-color: #261e0b !important;
-    border-color: #78350f !important;
-  }
-
   /* Universal input, select, textarea styling across light & dark */
-  input, select, textarea {
+  :where(input, select, textarea) {
     transition: all 0.2s ease-in-out;
     border-color: #CBD5E1;
   }
@@ -145,10 +99,7 @@ html, body {
     color: #0F172A;
   }
 
-  .dark input, 
-  .dark select, 
-  .dark option, 
-  .dark textarea {
+  :where(.dark input, .dark select, .dark option, .dark textarea) {
     background-color: #0E1A2B;
     color: #F8FAFC;
     border-color: #2D3F5E;
@@ -160,59 +111,6 @@ html, body {
     opacity: 0.95;
     font-weight: 500;
   }
-}
-
-/* Universal Typography & High-Contrast Outdoor Sunlight Overrides */
-/* Light Mode Contrast Enhancements */
-.text-slate-500 {
-  color: #334155;
-}
-
-.text-slate-400 {
-  color: #475569;
-}
-
-/* Dark Mode High-Contrast Outdoor Overrides */
-.dark .text-slate-900,
-.dark .text-slate-800,
-.dark .text-slate-700 {
-  color: #F8FAFC !important;
-}
-
-.dark .text-slate-600,
-.dark .text-slate-500 {
-  color: #CBD5E1 !important;
-}
-
-.dark .text-slate-400 {
-  color: #94A3B8 !important;
-}
-
-.dark .text-army-950,
-.dark .text-army-900,
-.dark .text-army-850,
-.dark .text-army-800 {
-  color: #F8FAFC !important;
-}
-
-.dark .text-army-500,
-.dark .text-army-600,
-.dark .text-army-700 {
-  color: #B2D8A0 !important;
-}
-
-/* Border overrides for crisp daylight card edges */
-.dark .border-slate-200,
-.dark .border-slate-300,
-.dark .border-slate-700,
-.dark .border-slate-800,
-.dark .border-slate-850 {
-  border-color: #2D3F5E !important;
-}
-
-.dark .border-army-100,
-.dark .border-army-200 {
-  border-color: #234730 !important;
 }
 
 @layer base {
